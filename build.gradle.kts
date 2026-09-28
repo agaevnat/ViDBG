@@ -32,6 +32,17 @@ intellijPlatform {
     }
 }
 
+// Sandboxes of other JetBrains IDEs, to check the plugin where there's no Java: the same build,
+// loaded without its optional JVM part. The installed CLion (2026.2.3, build 262 — the same
+// platform the plugin is compiled against), so nothing is downloaded.
+intellijPlatformTesting {
+    runIde {
+        register("runCLion") {
+            localPath = file("D:/JetBrains/CLion")
+        }
+    }
+}
+
 kotlin {
     jvmToolchain(25)
 }

@@ -28,6 +28,11 @@ data class Scene(
      * on a lock the next one holds, and the last on one the first holds. Empty when there's none.
      */
     val deadlock: List<String> = emptyList(),
+    /**
+     * Every frame of [frames], already resolved — when they came from the platform's own
+     * [XExecutionStack.computeStackFrames] rather than a [ValueEnricher]; empty otherwise.
+     */
+    val platformFrames: List<XStackFrame> = emptyList(),
 )
 
 /**

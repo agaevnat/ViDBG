@@ -5,7 +5,9 @@
     <description>Interactive visual overview of the debugger's program state.</description>
 
     <depends>com.intellij.modules.platform</depends>
-    <depends>com.intellij.java</depends>
+    <!-- Only where there is Java (IDEA, Android Studio): the JVM debugger's extras. Everywhere
+         else — CLion, PyCharm, GoLand, WebStorm, Rider… — the plain XDebugger path works alone. -->
+    <depends optional="true" config-file="vidbg-java.xml">com.intellij.java</depends>
 
     <extensionPoints>
         <extensionPoint qualifiedName="org.vidbg.valueEnricher" interface="org.vidbg.enrich.ValueEnricher"/>
@@ -13,10 +15,6 @@
 
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="ViDBG" anchor="bottom" factoryClass="org.vidbg.ViDbgToolWindowFactory"/>
-    </extensions>
-
-    <extensions defaultExtensionNs="org.vidbg">
-        <valueEnricher implementation="org.vidbg.enrich.jvm.JvmValueEnricher"/>
     </extensions>
 
     <projectListeners>

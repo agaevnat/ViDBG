@@ -189,7 +189,12 @@ class ViDbgState(private val project: Project) {
         // pause's (by then unused) cache and graph pause instead of polluting the current ones.
         val pause = pause
         val ref = FrameRef(index, depth)
-        val known = if (depth == 0) scene.top else pause.frames[ref]
+        val known = when {
+            depth == 0 -> scene.top
+            // Frames from the platform came resolved, all of them.
+            scene.platformFrames.isNotEmpty() -> scene.platformFrames[depth].let { SceneFrame(it, scene.frames[depth], it.equalityObject) }
+            else -> pause.frames[ref]
+        }
         if (known != null) {
             load(request, pause, ref, known, source)
             return
