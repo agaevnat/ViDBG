@@ -4,6 +4,7 @@ import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import org.vidbg.scene.Scene
+import org.vidbg.snapshot.Change
 import org.vidbg.snapshot.VariableSnapshot
 import java.awt.BorderLayout
 import javax.swing.DefaultComboBoxModel
@@ -48,11 +49,18 @@ class ViDbgPanel : JPanel(BorderLayout()) {
 
     fun renderVariables(variables: List<VariableSnapshot>) {
         variablesModel.clear()
-        for ((name1, type, value, _, scope, identity) in variables) {
+        for ((name1, type, value, _, scope, identity, depth, change, backReference) in variables) {
+            val marker = when (change) {
+                Change.ADDED -> "+ "
+                Change.CHANGED -> "~ "
+                null -> "   "
+            }
+            val indent = "    ".repeat(depth)
             val scopePrefix = scope?.let { "[$it] " }.orEmpty()
             val typePrefix = type?.let { "$it " }.orEmpty()
             val identitySuffix = identity?.let { " [#${it.id}]" }.orEmpty()
-            variablesModel.addElement("$scopePrefix$typePrefix$name1 = $value$identitySuffix")
+            val body = if (backReference) "$name1 → #${identity?.id}" else "$typePrefix$name1 = $value$identitySuffix"
+            variablesModel.addElement("$marker$indent$scopePrefix$body")
         }
     }
 }

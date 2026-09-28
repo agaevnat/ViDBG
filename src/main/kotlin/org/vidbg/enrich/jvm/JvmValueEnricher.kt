@@ -6,6 +6,7 @@ import com.intellij.debugger.engine.JavaStackFrame
 import com.intellij.debugger.engine.JavaValue
 import com.intellij.debugger.engine.evaluation.EvaluateException
 import com.intellij.debugger.ui.impl.watch.StackFrameDescriptorImpl
+import com.intellij.debugger.ui.impl.watch.WatchItemDescriptor
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiClass
@@ -21,6 +22,7 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
+import com.sun.jdi.ClassType
 import com.sun.jdi.IncompatibleThreadStateException
 import com.sun.jdi.InternalException
 import com.sun.jdi.InvalidStackFrameException
@@ -31,6 +33,13 @@ import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueEnricher
+
+/** Values shown as a leaf: their fields (a String's byte[] and hash, a box's value) are noise. Enums too. */
+private val OPAQUE_TYPES = setOf(
+    "java.lang.String", "java.lang.Class",
+    "java.lang.Boolean", "java.lang.Byte", "java.lang.Character", "java.lang.Short",
+    "java.lang.Integer", "java.lang.Long", "java.lang.Float", "java.lang.Double",
+)
 
 /** JVM housekeeping threads with no interpretable Java frame of interest — never worth a scene. */
 private val JVM_HOUSEKEEPING_THREADS = setOf(
@@ -57,6 +66,16 @@ class JvmValueEnricher : ValueEnricher {
 
     override fun typeOf(value: XValue): String? = jdiOr(null) {
         (value as? JavaValue)?.descriptor?.type?.name()
+    }
+
+    // Real locals, `this` and arguments have their own descriptors; the platform's extra
+    // "values used on this line" are created as watch items.
+    override fun isLineExpression(value: XValue): Boolean =
+        (value as? JavaValue)?.descriptor is WatchItemDescriptor
+
+    override fun isOpaque(value: XValue): Boolean = jdiOr(false) {
+        val type = (value as? JavaValue)?.descriptor?.type ?: return@jdiOr false
+        type.name() in OPAQUE_TYPES || (type as? ClassType)?.isEnum == true
     }
 
     override fun resolveTopFrame(process: XDebugProcess, stack: XExecutionStack): XStackFrame? = jdiOr(null) {
@@ -99,8 +118,9 @@ class JvmValueEnricher : ValueEnricher {
         }
     }
 
+    // The mirror itself is the anchor: held by the identity, JDI never disposes its id.
     private fun identityOf(ref: ObjectReference): ObjectIdentity =
-        ObjectIdentity(ref.uniqueID(), ref.referenceType().name())
+        ObjectIdentity(ref.uniqueID(), ref.referenceType().name(), anchor = ref)
 
     override fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> {
         val position = frame.sourcePosition ?: return emptyList()

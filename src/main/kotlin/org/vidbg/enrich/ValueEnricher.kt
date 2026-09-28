@@ -7,7 +7,19 @@ import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
 
-data class ObjectIdentity(val id: Long, val typeName: String)
+/**
+ * Identity of an object in the debugged program — the dedup and diff key of the object graph.
+ * For C/C++ this would be (address, type): a struct and its first member share an address.
+ *
+ * [anchor] keeps [id] stable while this identity is held. On the JVM it's the JDI mirror: JDI
+ * only disposes an object id once its mirror is garbage collected on the debugger side, so
+ * holding the mirror gives the same object the same id across pauses. Not part of equality.
+ */
+class ObjectIdentity(val id: Long, val typeName: String, @Suppress("unused") private val anchor: Any? = null) {
+    override fun equals(other: Any?): Boolean = other is ObjectIdentity && other.id == id && other.typeName == typeName
+    override fun hashCode(): Int = 31 * id.hashCode() + typeName.hashCode()
+    override fun toString(): String = "#$id"
+}
 
 /** A value read straight from the debugger backend (JDI) with no XValue behind it to lazily resolve — already formatted. */
 data class FormattedEntry(val name: String, val type: String?, val value: String, val identity: ObjectIdentity?)
@@ -36,6 +48,19 @@ interface ValueEnricher {
 
     /** Declared type when the platform's own presentation omits it (e.g. primitives, String). */
     fun typeOf(value: XValue): String? = null
+
+    /**
+     * True for values whose children are implementation noise rather than structure — the graph
+     * shows them as a leaf even though the debugger could expand them (JVM: a String's byte[]).
+     */
+    fun isOpaque(value: XValue): Boolean = false
+
+    /**
+     * True for a frame child that isn't a variable but an expression the debugger evaluated on
+     * its own because the current line uses it (JVM: `ring.value` in `ring.value++`). Listed with
+     * the locals yet not one of them, so it's shown apart and after them.
+     */
+    fun isLineExpression(value: XValue): Boolean = false
 
     /**
      * Statics/globals declared in the frame's source file, not just used by it. Only finding them
