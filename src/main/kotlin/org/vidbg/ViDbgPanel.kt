@@ -10,7 +10,9 @@ import org.vidbg.canvas.GraphCanvas
 import org.vidbg.scene.Scene
 import org.vidbg.snapshot.Change
 import org.vidbg.snapshot.VariableSnapshot
+import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
+import java.awt.GridLayout
 import javax.swing.DefaultComboBoxModel
 import javax.swing.DefaultListModel
 import javax.swing.JList
@@ -19,11 +21,14 @@ import javax.swing.JPanel
 class ViDbgPanel : JPanel(BorderLayout()) {
     private val sceneModel = DefaultComboBoxModel<String>()
     private val sceneCombo = ComboBox(sceneModel)
+    private val frameModel = DefaultComboBoxModel<String>()
+    private val frameCombo = ComboBox(frameModel)
     private val variablesModel = DefaultListModel<VariableSnapshot>()
     private val variablesList = JBList(variablesModel)
     private val canvas = GraphCanvas()
 
     private var onSceneSelected: ((Int) -> Unit)? = null
+    private var onFrameSelected: ((Int) -> Unit)? = null
     private var applyingSceneUpdate = false
 
     /** Set while one side follows the other's selection, so the follow doesn't echo back. */
@@ -33,6 +38,11 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         sceneCombo.addActionListener {
             if (!applyingSceneUpdate && sceneCombo.selectedIndex >= 0) {
                 onSceneSelected?.invoke(sceneCombo.selectedIndex)
+            }
+        }
+        frameCombo.addActionListener {
+            if (!applyingSceneUpdate && frameCombo.selectedIndex >= 0) {
+                onFrameSelected?.invoke(frameCombo.selectedIndex)
             }
         }
         variablesList.cellRenderer = RowRenderer()
@@ -57,7 +67,11 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         val splitter = OnePixelSplitter(true, "ViDBG.canvas.proportion", 0.65f)
         splitter.firstComponent = JBScrollPane(canvas)
         splitter.secondComponent = JBScrollPane(variablesList)
-        add(sceneCombo, BorderLayout.NORTH)
+        // Thread, then the frame of its stack: two equal halves, side by side.
+        val header = JPanel(GridLayout(1, 2, JBUI.scale(4), 0))
+        header.add(sceneCombo)
+        header.add(frameCombo)
+        add(header, BorderLayout.NORTH)
         add(splitter, BorderLayout.CENTER)
     }
 
@@ -74,7 +88,11 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         onSceneSelected = callback
     }
 
-    fun renderScenes(scenes: List<Scene>, selected: Int) {
+    fun bindFrameSelection(callback: (Int) -> Unit) {
+        onFrameSelected = callback
+    }
+
+    fun renderScenes(scenes: List<Scene>, selected: Int, frame: Int) {
         applyingSceneUpdate = true
         try {
             sceneModel.removeAllElements()
@@ -84,6 +102,11 @@ class ViDbgPanel : JPanel(BorderLayout()) {
                 sceneModel.addElement("$deadlock${scene.threadName}$current")
             }
             if (selected in scenes.indices) sceneCombo.selectedIndex = selected
+
+            frameModel.removeAllElements()
+            val frames = scenes.getOrNull(selected)?.frames.orEmpty()
+            frameModel.addAll(frames)
+            if (frame in frames.indices) frameCombo.selectedIndex = frame
         } finally {
             applyingSceneUpdate = false
         }

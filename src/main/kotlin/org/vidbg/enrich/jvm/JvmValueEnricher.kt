@@ -30,6 +30,7 @@ import com.sun.jdi.ClassType
 import com.sun.jdi.IncompatibleThreadStateException
 import com.sun.jdi.InternalException
 import com.sun.jdi.InvalidStackFrameException
+import com.sun.jdi.Location
 import com.sun.jdi.ObjectCollectedException
 import com.sun.jdi.ObjectReference
 import com.sun.jdi.PrimitiveType
@@ -107,10 +108,13 @@ class JvmValueEnricher : ValueEnricher {
         type.name() in OPAQUE_TYPES || (type as? ClassType)?.isEnum == true
     }
 
-    override fun resolveTopFrame(process: XDebugProcess, stack: XExecutionStack): XStackFrame? = jdiOr(null) {
+    // frame(depth) loads the thread's whole stack into the proxy's cache on first use, so every
+    // further frame — and frameTitlesOf — costs no JDWP round trip.
+    override fun resolveFrame(process: XDebugProcess, stack: XExecutionStack, depth: Int): XStackFrame? = jdiOr(null) {
         val javaProcess = process as? JavaDebugProcess ?: return@jdiOr null
-        val javaStack = stack as? JavaExecutionStack ?: return@jdiOr null
-        val frameProxy = javaStack.threadProxy.frame(0) ?: return@jdiOr null
+        val threadProxy = (stack as? JavaExecutionStack)?.threadProxy ?: return@jdiOr null
+        if (depth >= threadProxy.frameCount()) return@jdiOr null
+        val frameProxy = threadProxy.frame(depth) ?: return@jdiOr null
         val descriptor = StackFrameDescriptorImpl(frameProxy)
         // createStackFrames is only non-null for languages needing multiple logical frames per
         // physical one (e.g. Kotlin coroutines); for a plain Java frame it's null by design, and
@@ -128,12 +132,26 @@ class JvmValueEnricher : ValueEnricher {
         thread.uniqueID() to method
     }
 
-    // A frame made by resolveTopFrame has a fresh descriptor whose label was never computed, so its
+    // A frame made by resolveFrame has a fresh descriptor whose label was never computed, so its
     // customizePresentation renders nothing; the frame's JDI location has everything the label would.
     override fun frameTitleOf(frame: XStackFrame): String? = jdiOr(null) {
-        val location = (frame as? JavaStackFrame)?.stackFrameProxy?.location() ?: return@jdiOr null
-        "${location.method().name()}:${location.lineNumber()}, ${location.declaringType().name().substringAfterLast('.')}"
+        (frame as? JavaStackFrame)?.stackFrameProxy?.location()?.let(::titleOf)
     }
+
+    // Locations come with the stack in the same JDWP reply, so naming every frame is only formatting.
+    override fun frameTitlesOf(stack: XExecutionStack): List<String> = jdiOr(emptyList()) {
+        val frames = (stack as? JavaExecutionStack)?.threadProxy?.frames() ?: return@jdiOr emptyList()
+        frames.map { frame -> jdiOr("?") { titleOf(frame.location()) } }
+    }
+
+    override fun onDebuggerThread(process: XDebugProcess, action: () -> Unit) {
+        val debugProcess = (process as? JavaDebugProcess)?.debuggerSession?.process ?: return action()
+        debugProcess.managerThread.schedule(PrioritizedTask.Priority.NORMAL, action)
+    }
+
+    /** As the IDE's frames list names a frame: `mainTask:31, Main`. */
+    private fun titleOf(location: Location): String =
+        "${location.method().name()}:${location.lineNumber()}, ${location.declaringType().name().substringAfterLast('.')}"
 
     override fun threadNameOf(stack: XExecutionStack): String? = jdiOr(null) {
         (stack as? JavaExecutionStack)?.threadProxy?.name()

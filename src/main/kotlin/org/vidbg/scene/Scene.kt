@@ -1,20 +1,23 @@
 package org.vidbg.scene
 
+import com.intellij.ui.SimpleColoredText
+import com.intellij.xdebugger.XDebugProcess
+import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.ThreadLocks
+import org.vidbg.enrich.ValueEnricher
 
 /**
- * One suspended thread's execution line: its top frame + whatever locals/globals are visible from there.
- * [key] is equal across pauses for the same thread in the same function (see
- * [org.vidbg.enrich.ValueEnricher.sceneKeyOf]); null when the debugger can't tell.
+ * One suspended thread: its call stack, and whatever locals/globals are visible from the frame
+ * shown — [top] unless another of [frames] is picked. [frames] names every frame, top first; only
+ * the top one is resolved up front, any other when it's picked.
  */
 data class Scene(
     val threadName: String,
     val isCurrent: Boolean,
-    val topFrame: XStackFrame,
-    /** The frame as the IDE's frames list shows it (`mainTask:31, Main`). */
-    val frameTitle: String,
-    val key: Any?,
+    val stack: XExecutionStack,
+    val top: SceneFrame,
+    val frames: List<String>,
     val locks: ThreadLocks = ThreadLocks.NONE,
     /**
      * The deadlock this thread is part of, as thread names starting with its own: each is blocked
@@ -22,3 +25,19 @@ data class Scene(
      */
     val deadlock: List<String> = emptyList(),
 )
+
+/**
+ * One frame of a scene's stack, ready to read. [title]: as the IDE's frames list names it
+ * (`mainTask:31, Main`). [key]: equal across pauses for the same thread in the same function (see
+ * [ValueEnricher.sceneKeyOf]) — what its change markers and its canvas layout are kept under;
+ * null when the debugger can't tell.
+ */
+class SceneFrame(val frame: XStackFrame, val title: String, val key: Any?)
+
+/** Frame [depth] of [stack], or null if it can't be resolved. On the debugger's thread ([ValueEnricher.onDebuggerThread]). */
+fun ValueEnricher.sceneFrame(process: XDebugProcess, stack: XExecutionStack, depth: Int): SceneFrame? =
+    resolveFrame(process, stack, depth)?.let { frame ->
+        // Else the platform's own frame label, rendered from what the frame already holds.
+        val title = frameTitleOf(frame) ?: SimpleColoredText().also(frame::customizePresentation).texts.joinToString("")
+        SceneFrame(frame, title, sceneKeyOf(stack, frame))
+    }

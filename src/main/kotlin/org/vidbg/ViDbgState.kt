@@ -17,7 +17,9 @@ import org.vidbg.graph.canvas
 import org.vidbg.graph.rows
 import org.vidbg.graph.scan
 import org.vidbg.scene.Scene
+import org.vidbg.scene.SceneFrame
 import org.vidbg.scene.collectScenes
+import org.vidbg.scene.sceneFrame
 import org.vidbg.snapshot.Join
 import org.vidbg.snapshot.Resolved
 import org.vidbg.snapshot.VariableSnapshot
@@ -34,15 +36,18 @@ import java.util.concurrent.TimeUnit
  * Nothing is read from the debugger while the panel isn't showing: a pause is only noted, and
  * read once the panel shows while it lasts. Change markers then compare with the last pause that
  * was actually read — "since you last looked".
+ *
+ * What's shown is one frame of one scene (thread): its top frame when the scene is picked, or
+ * any frame down its call stack picked after that.
  */
 @Service(Service.Level.PROJECT)
 class ViDbgState(private val project: Project) {
     // Panels attach after data may have already arrived (tool window opened late) — every
     // callback set here is replayed immediately with whatever's cached.
-    var onScenesChanged: ((scenes: List<Scene>, selected: Int) -> Unit)? = null
+    var onScenesChanged: ((scenes: List<Scene>, selected: Int, frame: Int) -> Unit)? = null
         set(value) {
             field = value
-            if (value != null && scenes.isNotEmpty()) runOnEdt { value(scenes, selected) }
+            if (value != null && scenes.isNotEmpty()) runOnEdt { value(scenes, selected, selectedFrame) }
         }
 
     var onViewChanged: ((SceneView) -> Unit)? = null
@@ -59,6 +64,9 @@ class ViDbgState(private val project: Project) {
     private var source: PauseSource? = null
     private var pause = PauseCache()
     private var selected = 0
+
+    /** Depth of the shown frame in the selected scene's stack: 0 is its top. */
+    private var selectedFrame = 0
 
     private var visible = false
 
@@ -107,7 +115,7 @@ class ViDbgState(private val project: Project) {
         scenes = emptyList()
         view = SceneView.EMPTY
         pause = PauseCache()
-        onScenesChanged?.invoke(scenes, 0)
+        onScenesChanged?.invoke(scenes, 0, 0)
         onViewChanged?.invoke(view)
         onSessionEnded?.invoke()
     }
@@ -129,6 +137,12 @@ class ViDbgState(private val project: Project) {
         }
     }
 
+    /** A thread picked: its top frame. */
+    fun selectScene(index: Int) = select(index, depth = 0)
+
+    /** A frame picked down the selected thread's call stack. */
+    fun selectFrame(depth: Int) = select(selected, depth)
+
     private fun readPending() {
         val source = pending ?: return
         pending = null
@@ -142,12 +156,12 @@ class ViDbgState(private val project: Project) {
         this.scenes = scenes
         this.source = source
         startPause()
-        selectScene(scenes.indexOfFirst { it.isCurrent }.coerceAtLeast(0))
+        select(scenes.indexOfFirst { it.isCurrent }.coerceAtLeast(0), depth = 0)
     }
 
     private fun refresh() {
         startPause()
-        selectScene(selected)
+        select(selected, selectedFrame)
     }
 
     private fun startPause() {
@@ -156,71 +170,92 @@ class ViDbgState(private val project: Project) {
         scanTail = CompletableFuture.completedFuture(Unit)
     }
 
-    fun selectScene(index: Int) {
+    /**
+     * Shows frame [depth] of scene [index]. The top frame was resolved with the scene; any other
+     * is resolved on the debugger's thread when first picked in a pause, then kept for the pause.
+     */
+    private fun select(index: Int, depth: Int) {
         ThreadingAssertions.assertEventDispatchThread()
         val source = source ?: return
-        if (index !in scenes.indices) return
+        val scene = scenes.getOrNull(index) ?: return
+        if (depth !in scene.frames.indices) return
         selected = index
-        onScenesChanged?.invoke(scenes, selected)
+        selectedFrame = depth
+        onScenesChanged?.invoke(scenes, index, depth)
 
         val request = ++latestRequest
         // Captured rather than re-read: results arriving after the next pause land in their own
         // pause's (by then unused) cache and graph pause instead of polluting the current ones.
         val pause = pause
-        findReferrers(source, pause, index)
-        if (pause.rows.containsKey(index)) {
-            show(request, pause, index)
+        val ref = FrameRef(index, depth)
+        val known = if (depth == 0) scene.top else pause.frames[ref]
+        if (known != null) {
+            load(request, pause, ref, known, source)
+            return
+        }
+        val enricher = source.enricher ?: return
+        enricher.onDebuggerThread(source.process) {
+            val frame = enricher.sceneFrame(source.process, scene.stack, depth) ?: return@onDebuggerThread
+            runOnEdt {
+                pause.frames[ref] = frame
+                if (request == latestRequest) load(request, pause, ref, frame, source)
+            }
+        }
+    }
+
+    private fun load(request: Int, pause: PauseCache, ref: FrameRef, frame: SceneFrame, source: PauseSource) {
+        findReferrers(source, pause, ref, frame)
+        if (pause.rows.containsKey(ref)) {
+            show(request, pause, ref)
             return
         }
         val enricher = source.enricher
         val graph = source.caches.graph
         val pauseNo = graph.pause
 
-        val scene = scenes[index]
         val join = Join<List<Resolved>>(2) { (frameChildren, globals) ->
             // Line expressions go last: they mostly re-reach objects the variables already show,
             // so the graph hangs under the real variable and these become back-references.
             val (lineValues, locals) = frameChildren.partition { it.xValue != null && enricher?.isLineExpression(it.xValue) == true }
             val sections = listOf(
-                RootSection(scene.frameTitle.ifEmpty { "Frame" }, locals, scene.key),
-                RootSection("Globals", globals, scene.topFrame.sourcePosition?.file?.let(::GlobalsScope)),
+                RootSection(frame.title.ifEmpty { "Frame" }, locals, frame.key),
+                RootSection("Globals", globals, frame.frame.sourcePosition?.file?.let(::GlobalsScope)),
                 // Not diffed: which expressions the platform shows changes with every line.
                 RootSection("On this line", lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }, diffKey = null),
             )
             enqueueScan { done ->
                 graph.scan(pauseNo, sections.flatMap { it.roots }, enricher) {
                     // Canvas first: show() fires on rows, and must find the canvas already there.
-                    pause.canvas[index] = graph.canvas(sections, pauseNo, scene.key)
-                    pause.rows[index] = graph.rows(sections, pauseNo)
-                    show(request, pause, index)
+                    pause.canvas[ref] = graph.canvas(sections, pauseNo, frame.key)
+                    pause.rows[ref] = graph.rows(sections, pauseNo)
+                    show(request, pause, ref)
                     done()
                 }
             }
         }
-        scene.topFrame.collectVariables(enricher) { join.put(0, it) }
-        globalsOf(scene.topFrame, pause, source) { join.put(1, it) }
+        frame.frame.collectVariables(enricher) { join.put(0, it) }
+        globalsOf(frame.frame, pause, source) { join.put(1, it) }
     }
 
     /**
-     * A full heap walk (see [ValueEnricher.referrersOf]), so only for a scene actually shown, once
-     * per pause. Queued behind the scene's own reads; the answer joins its rows whenever it arrives.
+     * A full heap walk (see [ValueEnricher.referrersOf]), so only for a frame actually shown, once
+     * per pause. Queued behind the frame's own reads; the answer joins its rows whenever it arrives.
      */
-    private fun findReferrers(source: PauseSource, pause: PauseCache, index: Int) {
+    private fun findReferrers(source: PauseSource, pause: PauseCache, ref: FrameRef, frame: SceneFrame) {
         val enricher = source.enricher ?: return
-        val scene = scenes.getOrNull(index) ?: return
-        if (!pause.referrersRequested.add(index)) return
+        if (!pause.referrersRequested.add(ref)) return
 
-        enricher.referrersOf(source.process, scene.topFrame, MAX_REFERRERS) { found ->
-            pause.referrers[index] = when {
+        enricher.referrersOf(source.process, frame.frame, MAX_REFERRERS) { found ->
+            pause.referrers[ref] = when {
                 found == null -> listOf(note("unavailable: no `this` here, or the debugger can't tell"))
                 found.isEmpty() -> listOf(note("none found"))
                 else -> found.asSnapshots(REFERRERS_SCOPE)
             }
-            runOnEdt { if (pause === this.pause && selected == index) show(latestRequest, pause, index) }
+            runOnEdt { if (pause === this.pause && selected == ref.scene && selectedFrame == ref.depth) show(latestRequest, pause, ref) }
         }
     }
 
-    /** Static values are the same from every thread: one evaluation per file per pause, shared by all its scenes. */
+    /** Static values are the same from every thread: one evaluation per file per pause, shared by all its frames. */
     private fun globalsOf(frame: XStackFrame, pause: PauseCache, source: PauseSource, onDone: (List<Resolved>) -> Unit) {
         val enricher = source.enricher
         val file = frame.sourcePosition?.file
@@ -257,17 +292,18 @@ class ViDbgState(private val project: Project) {
     }
 
     /** Only the latest selection reaches the panel — rapid switching or a new pause supersedes it. */
-    private fun show(request: Int, pause: PauseCache, index: Int) = runOnEdt {
+    private fun show(request: Int, pause: PauseCache, ref: FrameRef) = runOnEdt {
         if (request != latestRequest) return@runOnEdt
-        val rows = pause.rows[index] ?: return@runOnEdt
-        val scene = scenes.getOrNull(index) ?: return@runOnEdt
-        view = SceneView(scene.headerRows() + pause.referrers[index].orEmpty() + rows, pause.canvas[index] ?: CanvasModel.EMPTY)
+        val rows = pause.rows[ref] ?: return@runOnEdt
+        val scene = scenes.getOrNull(ref.scene) ?: return@runOnEdt
+        view = SceneView(scene.headerRows() + pause.referrers[ref].orEmpty() + rows, pause.canvas[ref] ?: CanvasModel.EMPTY)
         onViewChanged?.invoke(view)
     }
 
     /**
      * The deadlock first (`main → Thread-0 → main`: each blocked on a lock the next one holds),
      * carrying the lock this thread is blocked on — selecting it highlights that lock's rows.
+     * Both are the thread's, so shown whichever of its frames is.
      */
     private fun Scene.headerRows(): List<VariableSnapshot> {
         val lockRows = (locks.owned + listOfNotNull(locks.blockedOn, locks.waitingOn)).asSnapshots("Locks")
@@ -291,7 +327,7 @@ private const val SCAN_TIMEOUT_SECONDS = 10L
 private const val MAX_REFERRERS = 5
 private const val REFERRERS_SCOPE = "Referrers of this"
 
-/** What the panel shows for the selected scene: the inspector's rows and the canvas. */
+/** What the panel shows for the selected frame: the inspector's rows and the canvas. */
 class SceneView(val rows: List<VariableSnapshot>, val canvas: CanvasModel) {
     companion object {
         val EMPTY = SceneView(emptyList(), CanvasModel.EMPTY)
@@ -306,16 +342,22 @@ private class PauseSource(
     val caches: SessionCaches,
 )
 
-/** Diff scope of the globals declared in [file] — the same set whichever of its scenes shows them. */
+/** Frame [depth] of scene [scene] in the current pause — what everything read for a frame is cached by. */
+private data class FrameRef(val scene: Int, val depth: Int)
+
+/** Diff scope of the globals declared in [file] — the same set whichever of its frames shows them. */
 private data class GlobalsScope(val file: VirtualFile)
 
 /** Everything read during one pause. Valid only while the VM stays suspended; replaced wholesale on the next pause. */
 private class PauseCache {
-    val rows = ConcurrentHashMap<Int, List<VariableSnapshot>>()
-    val canvas = ConcurrentHashMap<Int, CanvasModel>()
+    val rows = ConcurrentHashMap<FrameRef, List<VariableSnapshot>>()
+    val canvas = ConcurrentHashMap<FrameRef, CanvasModel>()
     val globals = ConcurrentHashMap<VirtualFile, List<Resolved>>()
-    val referrers = ConcurrentHashMap<Int, List<VariableSnapshot>>()
+    val referrers = ConcurrentHashMap<FrameRef, List<VariableSnapshot>>()
+
+    /** Frames below the top, resolved when first picked. */
+    val frames = ConcurrentHashMap<FrameRef, SceneFrame>()
 
     /** EDT only. */
-    val referrersRequested = HashSet<Int>()
+    val referrersRequested = HashSet<FrameRef>()
 }

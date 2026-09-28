@@ -74,7 +74,7 @@ internal class Metrics(component: JComponent) {
     val maxNameColumn = JBUI.scale(90)
 
     /** Half the widest edge stroke, rounded up: what a curve's geometric bounds leave out. */
-    val edgeMargin = JBUI.scale(2)
+    val edgeMargin = JBUI.scale(3)
 
     /** What a card's paint reaches past its rectangle: the selection ring. */
     val cardMargin = JBUI.scale(6)
@@ -90,6 +90,9 @@ internal class Metrics(component: JComponent) {
     val selectionStroke = BasicStroke(JBUIScale.scale(2f))
     val edgeStroke = BasicStroke(JBUIScale.scale(1.2f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
     val highlightedEdgeStroke = BasicStroke(JBUIScale.scale(2f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+
+    /** The outline a selected arrow gets — the same focus color as a selected card's ring. */
+    val edgeHaloStroke = BasicStroke(JBUIScale.scale(5f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
 }
 
 /** A card header's text. [fitted] cuts it to a card's width and measures what's right-aligned — once, at layout time. */
@@ -142,8 +145,11 @@ internal class Face(
  * One field or element of an expanded card, fitted and placed at layout time: [x], [y] are
  * relative to the card, so a moved card takes its rows along untouched. [valueX] is relative to
  * the row. [target] indexes the model's objects when the row is a pointer drawn as an arrow.
+ * [index]: its place among the card's rows — the field's, the same layout after layout and pause
+ * after pause (a class's fields keep their order; an element's is its index).
  */
 internal class Row(
+    val index: Int,
     val x: Int,
     val y: Int,
     val width: Int,
@@ -515,7 +521,7 @@ internal class CanvasLayout(
                 val typeWidth = m.typeMetrics.stringWidth(type)
                 val valueRoom = inner - valueX - (if (type.isEmpty()) 0 else typeWidth + m.rowGap)
                 Row(
-                    m.pad, m.cardHeight + m.bodyPad + index * m.rowHeight, inner,
+                    index, m.pad, m.cardHeight + m.bodyPad + index * m.rowHeight, inner,
                     ellipsize(names[index], nameColumn, m.nameMetrics), ellipsize(values[index], valueRoom, m.rowMetrics), type,
                     valueX, typeWidth, field.kind, field.change, field.identity, field.target, tooltipOf(field),
                 )
@@ -533,7 +539,7 @@ internal class CanvasLayout(
             val width = max(headerWidth, columns * cell + 2 * m.pad).coerceIn(m.minWidth, m.maxWidth)
             val rows = fields.mapIndexed { index, field ->
                 Row(
-                    m.pad + index % columns * cell, m.cardHeight + m.bodyPad + index / columns * m.rowHeight, cell - m.cellPad,
+                    index, m.pad + index % columns * cell, m.cardHeight + m.bodyPad + index / columns * m.rowHeight, cell - m.cellPad,
                     names[index], ellipsize(values[index], cell - m.cellPad - valueX, m.rowMetrics), "",
                     valueX, 0, field.kind, field.change, field.identity, field.target, tooltipOf(field),
                 )

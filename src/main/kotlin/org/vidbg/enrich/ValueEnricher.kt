@@ -86,11 +86,26 @@ interface ValueEnricher {
     fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> = emptyList()
 
     /**
-     * Bypass for [XExecutionStack.getTopFrame]/getTopFrameAsync when the platform's own
-     * accessor never resolves (confirmed for the JVM debugger — see [org.vidbg.scene.collectScenes]).
-     * Null means "can't resolve this stack" — its scene is simply dropped, not shown broken.
+     * The frame [depth] calls down [stack] (0: the top) — a bypass for [XExecutionStack.getTopFrame]
+     * and the like, whose platform implementation never resolves for the JVM debugger (see
+     * [org.vidbg.scene.collectScenes]). Null means "can't resolve it": a top frame's scene is then
+     * simply dropped, not shown broken. Called on the debugger's thread ([onDebuggerThread]).
      */
-    fun resolveTopFrame(process: XDebugProcess, stack: XExecutionStack): XStackFrame? = null
+    fun resolveFrame(process: XDebugProcess, stack: XExecutionStack, depth: Int): XStackFrame? = null
+
+    /**
+     * How every frame of [stack] is named (like [frameTitleOf]), top first — the call stack to pick
+     * a frame from. Must be cheap: it's read for every thread on every pause. Empty: only the top
+     * frame is offered. Called on the debugger's thread.
+     */
+    fun frameTitlesOf(stack: XExecutionStack): List<String> = emptyList()
+
+    /**
+     * Runs [action] where frames, values and threads of [process] may be touched. Most debuggers
+     * don't care (the default runs it right away); the JVM's confines them to its own thread. If
+     * the process resumes first, [action] may never run at all.
+     */
+    fun onDebuggerThread(process: XDebugProcess, action: () -> Unit) = action()
 
     /**
      * A key equal across pauses for the same thread in the same function — what makes a scene's

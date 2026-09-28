@@ -15,6 +15,7 @@ class ViDbgToolWindowFactory : ToolWindowFactory {
         state.onViewChanged = panel::renderView
         state.onSessionEnded = panel::forgetSession
         panel.bindSceneSelection { index -> state.selectScene(index) }
+        panel.bindFrameSelection { depth -> state.selectFrame(depth) }
         // Hidden tool window, other tab, collapsed stripe: nothing is read from the debugger then.
         panel.addHierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) state.setVisible(panel.isShowing)

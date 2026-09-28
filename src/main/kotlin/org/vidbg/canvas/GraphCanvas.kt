@@ -3,6 +3,7 @@ package org.vidbg.canvas
 import com.intellij.icons.AllIcons
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.GraphicsUtil
+import com.intellij.util.ui.JBUI
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.graph.CanvasModel
 import org.vidbg.snapshot.Change
@@ -14,9 +15,16 @@ import java.awt.Point
 import java.awt.Rectangle
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.event.MouseWheelEvent
 import java.awt.geom.RoundRectangle2D
 import javax.swing.JComponent
+import javax.swing.JViewport
+import javax.swing.SwingUtilities
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -34,6 +42,10 @@ import kotlin.math.roundToInt
  * the area they cover. Where cards were moved is remembered per scene — each function has its own
  * layout — and what was expanded per object, wherever it shows up: both survive stepping, and are
  * dropped with the debug session ([forgetSession]).
+ *
+ * Ctrl (Cmd) + wheel zooms around the mouse; dragging empty space pans. Zoom is only a transform:
+ * the layout stays in its own units, painting scales the graphics and the mouse is scaled back —
+ * zooming never lays anything out again.
  */
 class GraphCanvas : JComponent() {
     /** A card or row was clicked: the identity of the object it shows or references, null for a plain value or empty space. */
@@ -44,6 +56,15 @@ class GraphCanvas : JComponent() {
 
     /** The selected card's key: the identity of its object, or the card itself for a plain value. */
     private var selected: Any? = null
+
+    /**
+     * Or a pointer row, selected instead of a card: its own arrow and its target stand out, not
+     * everything around the target — the target is only where the pointer leads. Remembered as
+     * card + row index ([selectedRowAt]) and found again after every layout, so it survives
+     * expanding, collapsing and stepping; null while its card is collapsed or gone.
+     */
+    private var selectedRow: Row? = null
+    private var selectedRowAt: RowAt? = null
 
     /**
      * Per scene ([CanvasModel.sceneKey]): where the user left cards, in unscaled units so IDE zoom
@@ -63,32 +84,49 @@ class GraphCanvas : JComponent() {
 
     private var drag: Drag? = null
 
+    /** Panning in progress: where the press was on screen, and the view position then. */
+    private var pan: Pair<Point, Point>? = null
+
+    /** View pixels per layout unit. */
+    private var zoom = 1f
+
     init {
         isOpaque = true
         autoscrolls = true // keeps drag events coming while the mouse is past the viewport, so it can scroll along
         toolTipText = "" // registers with the tooltip manager; the text comes per point from getToolTipText(event)
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
-                val box = layout.hit(e.point)
-                if (box != null && box.chevronContains(e.point, layout.metrics)) {
+                val at = toLayout(e.point)
+                val box = layout.hit(at)
+                if (box != null && box.chevronContains(at, layout.metrics)) {
                     toggle(box)
                     return
                 }
-                val row = box?.rowAt(e.point, layout.metrics)
+                val row = box?.rowAt(at, layout.metrics)
                 val identity = row?.identity ?: box?.identity
-                selected = row?.identity ?: box?.key
+                selectedRow = row?.takeIf { it.identity != null }
+                selectedRowAt = selectedRow?.let { RowAt(box!!.key, it.index) }
+                selected = if (selectedRow != null) null else box?.key
                 repaint()
                 onSelect?.invoke(identity)
-                drag = box?.let { Drag(it, e.x - it.rect.x, e.y - it.rect.y, e.point) }
+                drag = box?.let { Drag(it, at.x - it.rect.x, at.y - it.rect.y, e.point) }
+                pan = if (box == null) viewport?.let { e.locationOnScreen to it.viewPosition } else null
             }
 
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
-                val box = layout.hit(e.point) ?: return
-                if (box.expandable && !box.chevronContains(e.point, layout.metrics)) toggle(box)
+                val at = toLayout(e.point)
+                val box = layout.hit(at) ?: return
+                if (box.expandable && !box.chevronContains(at, layout.metrics)) toggle(box)
             }
 
             override fun mouseDragged(e: MouseEvent) {
+                pan?.let { (origin, start) ->
+                    // Screen coordinates: the view moving under the mouse doesn't feed back into the delta.
+                    val screen = e.locationOnScreen
+                    scrollTo(start.x - (screen.x - origin.x), start.y - (screen.y - origin.y))
+                    return
+                }
                 val drag = drag ?: return
                 if (!drag.moving) {
                     // A click that wobbles a pixel or two is still a click, not a move.
@@ -98,13 +136,15 @@ class GraphCanvas : JComponent() {
                 }
                 val width = layout.size.width
                 val height = layout.size.height
-                repaint(layout.move(drag.box, e.x - drag.dx, e.y - drag.dy))
+                val at = toLayout(e.point)
+                repaint(toView(layout.move(drag.box, at.x - drag.dx, at.y - drag.dy)))
                 // Dragged past the edge: the scroll pane must learn the canvas grew before it can scroll there.
                 if (layout.size.width != width || layout.size.height != height) revalidate()
                 scrollRectToVisible(Rectangle(e.x, e.y, 1, 1))
             }
 
             override fun mouseReleased(e: MouseEvent) {
+                pan = null
                 val drag = drag ?: return
                 this@GraphCanvas.drag = null
                 if (!drag.moving) return
@@ -112,10 +152,56 @@ class GraphCanvas : JComponent() {
                 val at = Point((drag.box.rect.x / scale).roundToInt(), (drag.box.rect.y / scale).roundToInt())
                 moved.getOrPut(scene) { HashMap() }[drag.box.placeKey] = at
             }
+
+            override fun mouseWheelMoved(e: MouseWheelEvent) {
+                if (!e.isControlDown && !e.isMetaDown) {
+                    // Not ours: a listener here would otherwise swallow the scroll pane's own scrolling.
+                    parent?.dispatchEvent(SwingUtilities.convertMouseEvent(this@GraphCanvas, e, parent))
+                    return
+                }
+                zoomAround(e.point, zoom * ZOOM_STEP.pow(-e.preciseWheelRotation.toFloat()))
+            }
         }
         addMouseListener(mouse)
         addMouseMotionListener(mouse)
+        addMouseWheelListener(mouse)
     }
+
+    private val viewport: JViewport? get() = parent as? JViewport
+
+    /**
+     * Zooms keeping the layout point under [point] (view coordinates) under the mouse: its new
+     * view position minus the mouse's offset in the viewport is where the view has to scroll.
+     */
+    private fun zoomAround(point: Point, target: Float) {
+        val next = target.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        if (next == zoom) return
+        val viewport = viewport
+        val offsetX = point.x - (viewport?.viewPosition?.x ?: 0)
+        val offsetY = point.y - (viewport?.viewPosition?.y ?: 0)
+        val layoutX = point.x / zoom
+        val layoutY = point.y / zoom
+        zoom = next
+        revalidate()
+        viewport?.parent?.validate() // the new size must be in place before scrolling within it
+        scrollTo((layoutX * zoom).roundToInt() - offsetX, (layoutY * zoom).roundToInt() - offsetY)
+        repaint()
+    }
+
+    /** Scrolls the viewport to [x], [y], kept within the canvas. */
+    private fun scrollTo(x: Int, y: Int) {
+        val viewport = viewport ?: return
+        val extent = viewport.extentSize
+        val view = viewport.viewSize
+        viewport.viewPosition = Point(x.coerceIn(0, max(0, view.width - extent.width)), y.coerceIn(0, max(0, view.height - extent.height)))
+    }
+
+    private fun toLayout(point: Point) = Point((point.x / zoom).toInt(), (point.y / zoom).toInt())
+
+    private fun toView(rect: Rectangle) = Rectangle(
+        floor(rect.x * zoom).toInt(), floor(rect.y * zoom).toInt(),
+        ceil(rect.width * zoom).toInt() + 2, ceil(rect.height * zoom).toInt() + 2,
+    )
 
     fun setModel(model: CanvasModel) {
         // The same scene re-shown (its referrers arrived) comes with the very same model.
@@ -132,12 +218,17 @@ class GraphCanvas : JComponent() {
     fun forgetSession() {
         moved.clear()
         expanded.clear()
+        selected = null
+        selectedRow = null
+        selectedRowAt = null
     }
 
     /** From outside (the inspector): select the card showing [identity] and scroll it into view. */
     fun select(identity: ObjectIdentity?) {
         selected = identity
-        identity?.let(layout::rectOf)?.let(::scrollRectToVisible)
+        selectedRow = null
+        selectedRowAt = null
+        identity?.let(layout::rectOf)?.let { scrollRectToVisible(toView(it)) }
         repaint()
     }
 
@@ -147,12 +238,17 @@ class GraphCanvas : JComponent() {
         relayout()
     }
 
-    override fun getPreferredSize(): Dimension = layout.size
+    /** The layout plus room past its right and bottom edges — somewhere to move cards to. */
+    override fun getPreferredSize(): Dimension {
+        val room = JBUI.scale(ROOM)
+        return Dimension(((layout.size.width + room) * zoom).roundToInt(), ((layout.size.height + room) * zoom).roundToInt())
+    }
 
     override fun getToolTipText(event: MouseEvent): String? {
         if (drag?.moving == true) return null
-        val box = layout.hit(event.point) ?: return null
-        return box.rowAt(event.point, layout.metrics)?.tooltip ?: box.tooltip
+        val at = toLayout(event.point)
+        val box = layout.hit(at) ?: return null
+        return box.rowAt(at, layout.metrics)?.tooltip ?: box.tooltip
     }
 
     private fun toggle(box: Box) {
@@ -166,6 +262,8 @@ class GraphCanvas : JComponent() {
         val scale = JBUIScale.scale(1f)
         val places = moved[scene].orEmpty().mapValues { (_, at) -> Point((at.x * scale).roundToInt(), (at.y * scale).roundToInt()) }
         layout = CanvasLayout.of(model, Metrics(this), places, expanded)
+        // Rows are rebuilt with every layout: the selected one is found again where it was.
+        selectedRow = selectedRowAt?.let { at -> layout.boxes.lastOrNull { it.key == at.box }?.rows?.getOrNull(at.index) }
         revalidate()
         repaint()
     }
@@ -175,9 +273,8 @@ class GraphCanvas : JComponent() {
         try {
             GraphicsUtil.setupAAPainting(g)
             GraphicsUtil.setupAntialiasing(g)
-            val clip = g.clipBounds ?: Rectangle(size)
             g.color = CardStyle.canvasBackground
-            g.fill(clip)
+            g.fill(g.clipBounds ?: Rectangle(size))
             val m = layout.metrics
             if (layout.boxes.isEmpty()) {
                 g.font = m.rowFont
@@ -185,23 +282,36 @@ class GraphCanvas : JComponent() {
                 g.drawString(EMPTY_TEXT, (width - m.rowMetrics.stringWidth(EMPTY_TEXT)) / 2, height / 3)
                 return
             }
+            // From here on in layout units; the clip comes back in them too.
+            g.scale(zoom.toDouble(), zoom.toDouble())
+            val clip = g.clipBounds ?: Rectangle(layout.size)
+            // Zoomed far out, text shrinks past reading yet is most of the painting cost, with the
+            // most cards in view: shapes, bars and arrows alone still show the structure.
+            val detailed = zoom >= DETAIL_ZOOM
 
-            g.font = m.titleFont
-            g.color = CardStyle.secondary
-            for (title in layout.titles) g.drawString(title.text, title.x, title.baseline)
+            if (detailed) {
+                g.font = m.titleFont
+                g.color = CardStyle.secondary
+                for (title in layout.titles) {
+                    // A title is one line above its section, starting at the left: only its line's height matters.
+                    if (title.baseline + m.titleMetrics.descent >= clip.y && title.baseline - m.titleMetrics.ascent <= clip.maxY) {
+                        g.drawString(title.text, title.x, title.baseline)
+                    }
+                }
+            }
 
-            // Edges under the cards: an arrow ends at a card's border, not across its text.
+            // Edges under the cards: an arrow ends at a card's border, not across its text. The
+            // selection's arrows go last, over the others, so they're never lost in a bundle.
             for (edge in layout.edges) {
-                if (!clip.intersects(edge.bounds)) continue
-                val highlighted = selected != null && (edge.from.key == selected || edge.to.key == selected || edge.row?.identity == selected)
-                g.paint = edge.paint
-                g.stroke = if (highlighted) m.highlightedEdgeStroke else m.edgeStroke
-                g.draw(edge.curve)
-                g.color = edge.headColor
-                g.fill(edge.head)
+                if (!isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = false)
+            }
+            if (selected != null || selectedRow != null) {
+                for (edge in layout.edges) {
+                    if (isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = true)
+                }
             }
             for (box in layout.boxes) {
-                if (clip.intersects(box.rect)) paintBox(g, box, m)
+                if (clip.intersects(box.rect)) paintBox(g, box, m, detailed, clip)
             }
             // Anchors over the cards: a dot on the border where a pointer leaves its card or row.
             for (edge in layout.edges) {
@@ -214,26 +324,76 @@ class GraphCanvas : JComponent() {
         }
     }
 
-    private fun paintBox(g: Graphics2D, box: Box, m: Metrics) {
+    /** An arrow of the selection: the selected row's own, or any from or into the selected card. */
+    private fun isHighlighted(edge: Edge): Boolean {
+        selectedRow?.let { return edge.row === it }
+        val selected = selected ?: return false
+        return edge.from.key == selected || edge.to.key == selected
+    }
+
+    /** Ringed: the selected card, or where the selected row points. */
+    private fun isRinged(box: Box): Boolean = box.key == (selected ?: selectedRow?.identity)
+
+    /**
+     * Highlighted, an arrow gets the same focus-colored outline a selected card does: a wide halo
+     * under the curve and around the head, the arrow's own gradient on top of it.
+     */
+    private fun paintEdge(g: Graphics2D, edge: Edge, m: Metrics, highlighted: Boolean) {
+        if (highlighted) {
+            g.color = CardStyle.selection
+            g.stroke = m.edgeHaloStroke
+            g.draw(edge.curve)
+            g.draw(edge.head)
+        }
+        g.paint = edge.paint
+        g.stroke = if (highlighted) m.highlightedEdgeStroke else m.edgeStroke
+        g.draw(edge.curve)
+        g.color = edge.headColor
+        g.fill(edge.head)
+    }
+
+    /**
+     * [detailed]: with its text; without, just the card's shape and its rows' bars — the look zoomed
+     * far out. Only the rows within [clip] are painted: an expanded collection may run far past it.
+     */
+    private fun paintBox(g: Graphics2D, box: Box, m: Metrics, detailed: Boolean, clip: Rectangle) {
         val r = box.rect
-        val face = box.face
-        val removed = face.change == Change.REMOVED
+        val removed = box.face.change == Change.REMOVED
         val composite = g.composite
         if (removed) g.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, REMOVED_ALPHA)
 
-        val palette = CardStyle.palette(face.kind)
         g.paint = box.fill
         g.fill(box.shape)
         g.paint = box.border
         g.stroke = if (removed) m.dashedStroke else m.borderStroke
         g.draw(box.shape)
-        if (box.key == selected) {
+        if (isRinged(box)) {
             g.color = CardStyle.selection
             g.stroke = m.selectionStroke
             val grow = m.selectionGap
             g.draw(RoundRectangle2D.Float(r.x - grow, r.y - grow, r.width + 2 * grow, r.height + 2 * grow, m.arc + grow, m.arc + grow))
         }
+        if (detailed) paintHeader(g, box, m)
+        if (box.rows.isNotEmpty()) {
+            g.color = CardStyle.divider
+            g.fillRect(r.x + m.pad, r.y + m.cardHeight, r.width - 2 * m.pad, m.dividerHeight)
+            // Rows are ordered top to bottom (a grid, line by line): relative bounds of what's visible, then a scan of just those.
+            val top = clip.y - r.y - m.rowHeight
+            val bottom = clip.maxY - r.y
+            for (row in box.rows) {
+                if (row.y < top) continue
+                if (row.y > bottom) break
+                paintRow(g, box, row, m, detailed)
+            }
+        }
+        g.composite = composite
+    }
 
+    /** The header's text: chevron, change badge, name, type; the value; the address. */
+    private fun paintHeader(g: Graphics2D, box: Box, m: Metrics) {
+        val r = box.rect
+        val face = box.face
+        val palette = CardStyle.palette(face.kind)
         val left = r.x + m.pad
         val right = r.x + r.width - m.pad
         val topBaseline = r.y + m.pad + m.nameMetrics.ascent
@@ -267,23 +427,17 @@ class GraphCanvas : JComponent() {
         g.font = m.addressFont
         g.color = CardStyle.secondary
         g.drawString(face.address, right - face.addressWidth, r.y + m.cardHeight - m.pad / 2 - m.addressMetrics.descent)
-
-        if (box.rows.isNotEmpty()) {
-            g.color = CardStyle.divider
-            g.fillRect(r.x + m.pad, r.y + m.cardHeight, r.width - 2 * m.pad, m.dividerHeight)
-            for (row in box.rows) paintRow(g, box, row, m)
-        }
-        g.composite = composite
     }
 
     /** A compact line: a bar in the value's color (or its change's), the name, the value, the type on the right. */
-    private fun paintRow(g: Graphics2D, box: Box, row: Row, m: Metrics) {
+    private fun paintRow(g: Graphics2D, box: Box, row: Row, m: Metrics, detailed: Boolean) {
         val x = box.rect.x + row.x
         val y = box.rect.y + row.y
         val composite = g.composite
         if (row.change == Change.REMOVED) g.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, REMOVED_ALPHA)
         val palette = CardStyle.palette(row.kind)
-        if (row.identity != null && row.identity == selected) {
+        // The selected row itself; with a card selected, every row pointing at it.
+        if (row === selectedRow || row.identity != null && row.identity == selected) {
             g.color = CardStyle.rowSelection
             g.fillRoundRect(x - m.rowInset, y, row.width + 2 * m.rowInset, m.rowHeight, m.bar * 2, m.bar * 2)
         }
@@ -293,6 +447,10 @@ class GraphCanvas : JComponent() {
             else -> palette.accent
         }
         g.fillRoundRect(x, y + m.barInset, m.bar, m.rowHeight - 2 * m.barInset, m.bar, m.bar)
+        if (!detailed) {
+            g.composite = composite
+            return
+        }
         val nameBaseline = y + (m.rowHeight + m.nameMetrics.ascent - m.nameMetrics.descent) / 2
         val valueBaseline = y + (m.rowHeight + m.rowMetrics.ascent - m.rowMetrics.descent) / 2
         g.font = m.nameFont
@@ -314,6 +472,20 @@ private val NO_SCENE = Any()
 private const val EMPTY_TEXT = "Pause a debug session to see its state"
 private const val REMEMBERED_SCENES = 32
 private const val REMOVED_ALPHA = 0.45f
+private const val MIN_ZOOM = 0.25f
+private const val MAX_ZOOM = 3f
+
+/** Below this zoom text is ~5px or less: not drawn at all. */
+private const val DETAIL_ZOOM = 0.45f
+
+/** Per wheel notch: ten notches take about 2.6×. */
+private const val ZOOM_STEP = 1.1f
+
+/** Free space past the last card, right and bottom, in unscaled pixels. */
+private const val ROOM = 400
+
+/** A row by where it sits: the key of its card and its index among the card's rows. */
+private data class RowAt(val box: Any, val index: Int)
 
 /** A drag in progress: the card, where in it the mouse grabbed it, and where the press was. */
 private class Drag(val box: Box, val dx: Int, val dy: Int, val origin: Point) {
