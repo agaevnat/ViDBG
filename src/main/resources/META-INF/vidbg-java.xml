@@ -1,0 +1,6 @@
+<!-- Loaded only when the Java plugin is present (see the optional dependency in plugin.xml). -->
+<idea-plugin>
+    <extensions defaultExtensionNs="org.vidbg">
+        <valueEnricher implementation="org.vidbg.enrich.jvm.JvmValueEnricher"/>
+    </extensions>
+</idea-plugin>
