@@ -24,6 +24,9 @@ internal object CardStyle {
     val foreground: Color = JBColor.namedColor("Label.foreground", color(0x000000, 0xDFE1E5))
     val secondary: Color get() = UIUtil.getContextHelpForeground()
     val selection: Color get() = JBUI.CurrentTheme.Focus.focusColor()
+    val divider = color(0xEBECF0, 0x393B40)
+    /** Translucent focus blue behind a selected row (ARGB). */
+    val rowSelection = JBColor(Color(0x2A3574F0, true), Color(0x33548AF7, true))
     val added = color(0x3E9E5C, 0x5FB865)
     val changed = color(0xE08855, 0xE5A33C)
 

@@ -15,10 +15,14 @@ class CanvasModel(val sections: List<CanvasSection>, val objects: List<CanvasObj
     }
 }
 
-class CanvasSection(val title: String, val cards: List<CanvasCard>)
+class CanvasSection(val title: String, val slots: List<CanvasSlot>)
 
-/** A root: a variable. [target] indexes [CanvasModel.objects] — the object it references, drawn as an arrow — or is -1. */
-class CanvasCard(
+/**
+ * Something holding a value: a variable (a root card) or a field or element of an object (a row of
+ * its card). [target] indexes [CanvasModel.objects] — the object it points to, drawn as an arrow —
+ * or is -1: a plain value, null, or an object not read (a String, or one past the scan's reach).
+ */
+class CanvasSlot(
     val name: String,
     val type: String?,
     val value: String,
@@ -30,9 +34,12 @@ class CanvasCard(
 
 /**
  * An object reached from the roots. [column]: hops from the roots, 1 for a root's own target.
- * [targets]: the objects its fields reference. [value]: the text of the first reference to reach
- * it (a collection's `size = 3`). Reached first from root card [fromCard] (flat index across
- * sections) or else from object [fromObject] — its layout sits next to that one.
+ * [value]: the text of the first reference to reach it (a collection's `size = 3`). Reached first
+ * from root card [fromCard] (flat index across sections) or else from object [fromObject] — its
+ * layout sits next to that one.
+ *
+ * [fields]: what an expanded card lists — its fields, or its elements when [indexed] (an array, or
+ * a collection its renderer shows as elements) — then the ones gone since the previous read.
  */
 class CanvasObject(
     val identity: ObjectIdentity,
@@ -43,11 +50,11 @@ class CanvasObject(
     val fromCard: Int,
     val fromObject: Int,
 ) {
-    var targets: IntArray = EMPTY_TARGETS
+    var fields: List<CanvasSlot> = emptyList()
+        internal set
+    var indexed = false
         internal set
 }
-
-private val EMPTY_TARGETS = IntArray(0)
 
 /**
  * The canvas projection of what [scan] read — the counterpart of [rows]. Objects are numbered
@@ -73,17 +80,17 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
     var cardIndex = 0
     val canvasSections = sections.map { section ->
         val diff = section.diffKey?.let { key -> scopeDiff(key, section.roots.map { it.snapshot }, pauseNo) }
-        val cards = ArrayList<CanvasCard>(section.roots.size)
+        val slots = ArrayList<CanvasSlot>(section.roots.size)
         section.roots.forEachIndexed { index, root ->
             val s = root.snapshot
             val target = reach(s.identity, s.value, s.kind, column = 1, fromCard = cardIndex++, fromObject = -1)
-            cards += CanvasCard(s.name, s.type, s.value, s.kind, diff?.changeAt(index), s.identity, target)
+            slots += CanvasSlot(s.name, s.type, s.value, s.kind, diff?.changeAt(index), s.identity, target)
         }
         diff?.removed?.forEach {
             cardIndex++
-            cards += CanvasCard(it.name, it.type, it.value, it.kind, Change.REMOVED, it.identity, target = -1)
+            slots += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.identity, target = -1)
         }
-        CanvasSection(section.title, cards)
+        CanvasSection(section.title, slots)
     }
 
     // Breadth first: objects appended while this runs are visited in turn.
@@ -91,12 +98,19 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
     while (next < objects.size) {
         val index = next++
         val parent = objects[index]
-        val targets = LinkedHashSet<Int>()
-        for (field in nodesOf[index].fields) {
+        val node = nodesOf[index]
+        val diff = node.diff
+        val fields = ArrayList<CanvasSlot>(node.fields.size)
+        node.fields.forEachIndexed { fieldIndex, field ->
             val target = reach(field.target, field.value, field.kind, parent.column + 1, fromCard = -1, fromObject = index)
-            if (target >= 0) targets += target
+            fields += CanvasSlot(field.name, field.type, field.value, field.kind, diff?.changeAt(fieldIndex), field.target, target)
         }
-        if (targets.isNotEmpty()) parent.targets = targets.toIntArray()
+        diff?.removed?.forEach { fields += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.target, target = -1) }
+        parent.fields = fields
+        parent.indexed = parent.kind == ValueKind.ARRAY || fields.isNotEmpty() && fields.all { it.name.isIndex() }
     }
     return CanvasModel(canvasSections, objects, sceneKey)
 }
+
+/** How debuggers name elements: `0`, `1`, … (JVM arrays and collections), or `[0]`. */
+private fun String.isIndex(): Boolean = isNotEmpty() && (all(Char::isDigit) || startsWith('['))

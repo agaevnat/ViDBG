@@ -51,6 +51,9 @@ class ViDbgState(private val project: Project) {
             value?.let { callback -> runOnEdt { callback(view) } }
         }
 
+    /** The debug session stopped: whatever the panel remembers about it is to be dropped. */
+    var onSessionEnded: (() -> Unit)? = null
+
     private var scenes: List<Scene> = emptyList()
     private var view = SceneView.EMPTY
     private var source: PauseSource? = null
@@ -86,12 +89,27 @@ class ViDbgState(private val project: Project) {
         if (visible) readPending()
     }
 
-    /** Resumed or stopped: whatever was pending or loaded belongs to a pause that's gone. */
+    /** Resumed: whatever was pending or loaded belongs to a pause that's gone. */
     fun onResumed() = runOnEdt {
         generation++
         pending = null
         source = null
         stale = false
+    }
+
+    /**
+     * Stopped: like a resume that never pauses again, but what's shown goes as well — a finished
+     * session's state must not look like a live one — and what was remembered for it too.
+     */
+    fun onStopped() = runOnEdt {
+        onResumed()
+        latestRequest++ // a scan still finishing must not bring the old view back
+        scenes = emptyList()
+        view = SceneView.EMPTY
+        pause = PauseCache()
+        onScenesChanged?.invoke(scenes, 0)
+        onViewChanged?.invoke(view)
+        onSessionEnded?.invoke()
     }
 
     /** Presentation settings changed mid-pause (renderers, HotSwap): same scenes, everything re-read. */

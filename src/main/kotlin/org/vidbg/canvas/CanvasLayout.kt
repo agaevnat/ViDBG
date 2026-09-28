@@ -1,0 +1,602 @@
+package org.vidbg.canvas
+
+import com.intellij.icons.AllIcons
+import com.intellij.ui.scale.JBUIScale
+import com.intellij.util.ui.JBUI
+import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.ValueKind
+import org.vidbg.graph.CanvasModel
+import org.vidbg.graph.CanvasObject
+import org.vidbg.graph.CanvasSlot
+import org.vidbg.snapshot.Change
+import java.awt.BasicStroke
+import java.awt.Color
+import java.awt.Dimension
+import java.awt.FontMetrics
+import java.awt.GradientPaint
+import java.awt.Paint
+import java.awt.Point
+import java.awt.Rectangle
+import java.awt.geom.Path2D
+import java.awt.geom.RoundRectangle2D
+import javax.swing.JComponent
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+// The canvas's geometry: what's measured, how cards, rows and arrows are fitted and placed. Built
+// once per layout; GraphCanvas only paints it and routes the mouse to it.
+
+private const val MAX_GRID_COLUMNS = 8
+
+/** Everything measured: fonts, their metrics and every size, already scaled for the current IDE zoom. */
+internal class Metrics(component: JComponent) {
+    val nameFont = JBUI.Fonts.smallFont()
+    val typeFont = JBUI.Fonts.smallFont()
+    val valueFont = JBUI.Fonts.label().biggerOn(2f).asBold()
+    val addressFont = JBUI.Fonts.miniFont()
+    val titleFont = JBUI.Fonts.smallFont().asBold()
+    val rowFont = JBUI.Fonts.label()
+    val nameMetrics: FontMetrics = component.getFontMetrics(nameFont)
+    val typeMetrics: FontMetrics = component.getFontMetrics(typeFont)
+    val valueMetrics: FontMetrics = component.getFontMetrics(valueFont)
+    val addressMetrics: FontMetrics = component.getFontMetrics(addressFont)
+    val titleMetrics: FontMetrics = component.getFontMetrics(titleFont)
+    val rowMetrics: FontMetrics = component.getFontMetrics(rowFont)
+
+    val pad = JBUI.scale(8)
+    val gap = JBUI.scale(10)
+    val columnGap = JBUI.scale(64)
+    val sectionGap = JBUI.scale(14)
+    val minWidth = JBUI.scale(100)
+    val maxWidth = JBUI.scale(250)
+    val badge = JBUI.scale(6)
+    val badgeGap = JBUI.scale(4)
+    val anchor = JBUI.scale(7)
+    val dragThreshold = JBUI.scale(4)
+    val arc = JBUIScale.scale(12f)
+    val arrow = JBUIScale.scale(7f)
+    val selectionGap = JBUIScale.scale(3f)
+
+    /** The chevron icon — already scaled by the platform, like every icon. */
+    val chevron = AllIcons.General.ChevronRight.iconWidth
+    val chevronSlop = JBUI.scale(3)
+
+    val rowHeight = max(nameMetrics.height, rowMetrics.height) + JBUI.scale(4)
+    val rowGap = JBUI.scale(6)
+    val rowInset = JBUI.scale(3)
+    val bar = JBUI.scale(3)
+    val barInset = JBUI.scale(4)
+    val cellPad = JBUI.scale(6)
+    val bodyPad = JBUI.scale(4)
+    val dividerHeight = max(1, JBUI.scale(1))
+    val maxNameColumn = JBUI.scale(90)
+
+    /** Half the widest edge stroke, rounded up: what a curve's geometric bounds leave out. */
+    val edgeMargin = JBUI.scale(2)
+
+    /** What a card's paint reaches past its rectangle: the selection ring. */
+    val cardMargin = JBUI.scale(6)
+
+    /** The header: all of a collapsed card, the top of an expanded one. */
+    val cardHeight = pad + nameMetrics.height + valueMetrics.height + addressMetrics.height + pad / 2
+
+    val borderStroke = BasicStroke(JBUIScale.scale(1.5f))
+    val dashedStroke = BasicStroke(
+        JBUIScale.scale(1.5f), BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND, 10f,
+        floatArrayOf(JBUIScale.scale(4f), JBUIScale.scale(3f)), 0f,
+    )
+    val selectionStroke = BasicStroke(JBUIScale.scale(2f))
+    val edgeStroke = BasicStroke(JBUIScale.scale(1.2f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+    val highlightedEdgeStroke = BasicStroke(JBUIScale.scale(2f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+}
+
+/** A card header's text. [fitted] cuts it to a card's width and measures what's right-aligned — once, at layout time. */
+internal class Face(
+    val name: String,
+    val type: String,
+    val value: String,
+    val address: String,
+    val kind: ValueKind,
+    val change: Change?,
+    /** A reference: [value] is the address it points to, and an arrow leaves the card. */
+    val reference: Boolean,
+    /** Has a chevron before its name. */
+    val expandable: Boolean,
+    val typeWidth: Int = 0,
+    val addressWidth: Int = 0,
+) {
+    private fun leadWidth(m: Metrics): Int {
+        val chevron = if (expandable) m.chevron + m.badgeGap else 0
+        val badge = if (change == Change.ADDED || change == Change.CHANGED) m.badge + m.badgeGap else 0
+        return chevron + badge
+    }
+
+    /** Wide enough for all its text, within [Metrics.minWidth]..[Metrics.maxWidth]. */
+    fun width(m: Metrics): Int {
+        val top = leadWidth(m) + m.nameMetrics.stringWidth(name) + m.gap + m.typeMetrics.stringWidth(type)
+        val content = maxOf(top, m.valueMetrics.stringWidth(value), m.addressMetrics.stringWidth(address))
+        return (content + 2 * m.pad).coerceIn(m.minWidth, m.maxWidth)
+    }
+
+    /**
+     * Cut to [width]: what doesn't fit — only possible at the maximum width — ends in an ellipsis.
+     * On the top row the type keeps whatever the name leaves free, and at least half the row.
+     */
+    fun fitted(width: Int, m: Metrics): Face {
+        val inner = width - 2 * m.pad
+        val row = inner - leadWidth(m) - m.gap
+        val type = ellipsize(type, max(row - m.nameMetrics.stringWidth(name), row / 2), m.typeMetrics)
+        val typeWidth = m.typeMetrics.stringWidth(type)
+        val address = ellipsize(address, inner, m.addressMetrics)
+        return Face(
+            ellipsize(name, row - typeWidth, m.nameMetrics), type,
+            ellipsize(value, inner, m.valueMetrics), address,
+            kind, change, reference, expandable, typeWidth, m.addressMetrics.stringWidth(address),
+        )
+    }
+}
+
+/**
+ * One field or element of an expanded card, fitted and placed at layout time: [x], [y] are
+ * relative to the card, so a moved card takes its rows along untouched. [valueX] is relative to
+ * the row. [target] indexes the model's objects when the row is a pointer drawn as an arrow.
+ */
+internal class Row(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val name: String,
+    val value: String,
+    val type: String,
+    val valueX: Int,
+    val typeWidth: Int,
+    val kind: ValueKind,
+    val change: Change?,
+    val identity: ObjectIdentity?,
+    val target: Int,
+    val tooltip: String,
+)
+
+/**
+ * A laid-out card; its shape and gradients are rebuilt only when it moves. [key]: the identity of
+ * the object the card shows or references, or the card itself for a plain value. [placeKey]: what
+ * a moved card's place is remembered under — the same card in the same scene on a later pause.
+ * [rows]: the fields shown while [expanded].
+ */
+internal class Box(
+    rect: Rectangle,
+    val face: Face,
+    val key: Any,
+    val placeKey: Any,
+    val identity: ObjectIdentity?,
+    val tooltip: String,
+    val expandable: Boolean,
+    val expanded: Boolean,
+    val rows: List<Row>,
+    m: Metrics,
+) {
+    var rect = rect
+        private set
+
+    /** Every edge touching this card — all that a move of it has to reroute. */
+    val edges = ArrayList<Edge>(2)
+
+    lateinit var shape: RoundRectangle2D.Float
+        private set
+    lateinit var fill: Paint
+        private set
+    lateinit var border: Paint
+        private set
+
+    init {
+        build(m)
+    }
+
+    fun moveTo(x: Int, y: Int, m: Metrics) {
+        rect = Rectangle(x, y, rect.width, rect.height)
+        build(m)
+    }
+
+    fun chevronY(m: Metrics): Int = rect.y + m.pad + (m.nameMetrics.height - m.chevron) / 2
+
+    fun chevronContains(point: Point, m: Metrics): Boolean {
+        if (!expandable) return false
+        val x = rect.x + m.pad
+        val y = chevronY(m)
+        return point.x in x - m.chevronSlop..x + m.chevron + m.chevronSlop && point.y in y - m.chevronSlop..y + m.chevron + m.chevronSlop
+    }
+
+    fun rowAt(point: Point, m: Metrics): Row? {
+        if (rows.isEmpty()) return null
+        val x = point.x - rect.x
+        val y = point.y - rect.y
+        return rows.firstOrNull { x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + m.rowHeight }
+    }
+
+    private fun build(m: Metrics) {
+        shape =RoundRectangle2D.Float(rect.x + 0.5f, rect.y + 0.5f, rect.width - 1f, rect.height - 1f, m.arc, m.arc)
+        val palette = CardStyle.palette(face.kind)
+        val x0 = rect.x.toFloat()
+        val y0 = rect.y.toFloat()
+        val x1 = rect.maxX.toFloat()
+        val y1 = rect.maxY.toFloat()
+        fill = GradientPaint(x0, y0, palette.fillStart, x1, y1, palette.fillEnd)
+        border = GradientPaint(x0, y0, palette.start, x1, y1, palette.end)
+    }
+}
+
+/**
+ * A reference drawn from [from] — or from its [row], when the pointer is a field of an expanded
+ * card — to [to], [route]d again, in place, only when one of its cards moves. It enters the
+ * target at its header. From a card it leaves by the side facing the target: an S-curve right or
+ * left when the cards are apart horizontally, down or up when only vertically. A row always
+ * leaves sideways, level with itself. Cards that overlap — or a self reference — get a loop out
+ * to the right instead. The gradient picks up where the source's color ends and runs into where
+ * the target's begins; the arrowhead follows the final tangent.
+ */
+internal class Edge(val from: Box, val to: Box, val row: Row?, m: Metrics) {
+    val curve = Path2D.Float()
+    val head = Path2D.Float()
+    val headColor: Color = CardStyle.palette(to.face.kind).start
+    private val startColor: Color = CardStyle.palette(row?.kind ?: from.face.kind).end
+
+    /** A pointer — a root reference or a field — leaves from a dot on the border; an object's summary arrows don't. */
+    val anchored = row != null || from.face.reference
+
+    lateinit var paint: Paint
+        private set
+
+    /** Where it leaves — where an anchor dot goes. */
+    var startX = 0
+        private set
+    var startY = 0
+        private set
+
+    /** Everything it covers, stroke and anchor included — to skip it when outside the repaint clip. */
+    var bounds = Rectangle()
+        private set
+
+    init {
+        route(m)
+    }
+
+    fun route(m: Metrics) {
+        val a = from.rect
+        val b = to.rect
+        val rowY = row?.let { a.y + it.y + m.rowHeight / 2f }
+        val entryY = b.y + min(b.height, m.cardHeight) / 2f
+        val sx: Float
+        val sy: Float
+        val ex: Float
+        val ey: Float
+        val c1x: Float
+        val c1y: Float
+        val c2x: Float
+        val c2y: Float
+        when {
+            b.x > a.maxX || b.maxX < a.x -> {
+                val right = b.x > a.maxX
+                sx = (if (right) a.maxX else a.x.toDouble()).toFloat()
+                ex = (if (right) b.x.toDouble() else b.maxX).toFloat()
+                sy = rowY ?: a.centerY.toFloat()
+                ey = entryY
+                val half = (ex - sx) / 2
+                c1x = sx + half
+                c1y = sy
+                c2x = ex - half
+                c2y = ey
+            }
+            rowY == null && (b.y > a.maxY || b.maxY < a.y) -> {
+                val down = b.y > a.maxY
+                sx = a.centerX.toFloat()
+                ex = b.centerX.toFloat()
+                sy = (if (down) a.maxY else a.y.toDouble()).toFloat()
+                ey = (if (down) b.y.toDouble() else b.maxY).toFloat()
+                val half = (ey - sy) / 2
+                c1x = sx
+                c1y = sy + half
+                c2x = ex
+                c2y = ey - half
+            }
+            else -> {
+                val reach = m.columnGap * 0.8f
+                sx = a.maxX.toFloat()
+                ex = b.maxX.toFloat()
+                if (from === to && rowY == null) {
+                    sy = a.y + a.height * 0.3f
+                    ey = a.y + a.height * 0.7f
+                    c1y = sy - a.height * 0.4f
+                    c2y = ey + a.height * 0.4f
+                } else {
+                    sy = rowY ?: a.centerY.toFloat()
+                    ey = entryY
+                    c1y = sy
+                    c2y = ey
+                }
+                c1x = max(sx, ex) + reach
+                c2x = c1x
+            }
+        }
+        curve.reset()
+        curve.moveTo(sx, sy)
+        curve.curveTo(c1x, c1y, c2x, c2y, ex, ey)
+        startX = sx.roundToInt()
+        startY = sy.roundToInt()
+
+        val dx = ex - c2x
+        val dy = ey - c2y
+        val length = hypot(dx, dy).takeIf { it > 0f } ?: 1f
+        val ux = dx / length
+        val uy = dy / length
+        val size = m.arrow
+        head.reset()
+        head.moveTo(ex, ey)
+        head.lineTo(ex - ux * size - uy * size * 0.5f, ey - uy * size + ux * size * 0.5f)
+        head.lineTo(ex - ux * size + uy * size * 0.5f, ey - uy * size - ux * size * 0.5f)
+        head.closePath()
+
+        // A near-zero span (a tight self loop) has no direction for a gradient.
+        paint = if (hypot(ex - sx, ey - sy) >= 1f) GradientPaint(sx, sy, startColor, ex, ey, headColor) else headColor
+
+        bounds = curve.bounds.union(head.bounds).apply { grow(m.edgeMargin + m.anchor, m.edgeMargin + m.anchor) }
+    }
+}
+
+internal class Title(val text: String, val x: Int, val baseline: Int)
+
+/** A root card's place key: its section and name — stable across pauses, unlike the card object. */
+private data class RootPlace(val section: Int, val name: String)
+
+/** An expanded card's body: its rows, and the width and height it needs below the header. */
+private class Body(val rows: List<Row>, val width: Int, val height: Int)
+
+internal class CanvasLayout(
+    /** In paint order: later cards are drawn over — and hit before — earlier ones. */
+    private val boxList: MutableList<Box>,
+    val titles: List<Title>,
+    val edges: List<Edge>,
+    val size: Dimension,
+    val metrics: Metrics,
+) {
+    val boxes: List<Box> get() = boxList
+
+    /** Topmost first: objects are laid out after, and painted over, the root cards. */
+    fun hit(point: Point): Box? = boxList.lastOrNull { it.rect.contains(point) }
+
+    /** The object's own card when there is one, else a root card showing it. */
+    fun rectOf(identity: ObjectIdentity): Rectangle? = boxList.lastOrNull { it.identity == identity }?.rect
+
+    /** On top of every other card — the one being dragged must never slide under the rest. */
+    fun raise(box: Box) {
+        if (boxList.remove(box)) boxList += box
+    }
+
+    /** Moves [box] and reroutes its edges; returns the area to repaint — where they were and are now. */
+    fun move(box: Box, x: Int, y: Int): Rectangle {
+        val dirty = Rectangle(box.rect)
+        for (edge in box.edges) dirty.add(edge.bounds)
+        box.moveTo(max(0, x), max(0, y), metrics)
+        dirty.add(box.rect)
+        for (edge in box.edges) {
+            edge.route(metrics)
+            dirty.add(edge.bounds)
+        }
+        dirty.grow(metrics.cardMargin, metrics.cardMargin)
+        size.width = max(size.width, box.rect.x + box.rect.width + metrics.columnGap)
+        size.height = max(size.height, box.rect.y + box.rect.height + metrics.pad)
+        return dirty
+    }
+
+    companion object {
+        /**
+         * Roots stacked by section in column 0; each object in its column, as close as that column
+         * allows to what reached it first — the pointer's row when that card is expanded, else the
+         * card; breadth-first order puts it earlier, so it's always placed already.
+         *
+         * Each card is as wide as its text, capped (see [Face.width]); the tooltip has what the cap
+         * cuts. Columns, though, sit at fixed steps of the maximum width: one card growing or
+         * shrinking between steps never shifts the other columns.
+         *
+         * A card the user [moved] goes where it was left, but everything else is placed as if it
+         * hadn't moved: moving one card never rearranges the rest.
+         */
+        fun of(model: CanvasModel, m: Metrics, moved: Map<Any, Point>, expanded: Set<ObjectIdentity>): CanvasLayout {
+            val cards = model.sections.flatMap { it.slots }
+            val cardFaces = cards.map(::faceOf)
+            val columns = (model.objects.maxOfOrNull { it.column } ?: 0) + 1
+            val columnX = IntArray(columns) { column -> m.pad + column * (m.maxWidth + m.columnGap) }
+
+            val boxes = ArrayList<Box>(cards.size + model.objects.size)
+            val titles = ArrayList<Title>()
+            val cardBoxes = ArrayList<Box>(cards.size)
+            /** Where each card would be unmoved: what later cards line up with. */
+            val cardHomes = ArrayList<Rectangle>(cards.size)
+            var y = m.pad
+            var flat = 0
+            model.sections.forEachIndexed { sectionIndex, section ->
+                if (section.slots.isEmpty()) return@forEachIndexed
+                titles += Title(section.title, m.pad, y + m.titleMetrics.ascent)
+                y += m.titleMetrics.height + m.gap / 2
+                for (card in section.slots) {
+                    val face = cardFaces[flat++]
+                    val home = Rectangle(columnX[0], y, face.width(m), m.cardHeight)
+                    val placeKey = RootPlace(sectionIndex, card.name)
+                    val box = Box(
+                        placed(home, moved[placeKey]), face.fitted(home.width, m), card.identity ?: card, placeKey,
+                        card.identity, tooltipOf(card), expandable = false, expanded = false, rows = emptyList(), m,
+                    )
+                    cardHomes += home
+                    cardBoxes += box
+                    boxes += box
+                    y += m.cardHeight + m.gap
+                }
+                y += m.sectionGap
+            }
+
+            val cursor = IntArray(columns) { m.pad }
+            val objectBoxes = ArrayList<Box>(model.objects.size)
+            val objectHomes = ArrayList<Rectangle>(model.objects.size)
+            model.objects.forEachIndexed { index, obj ->
+                val expandable = obj.fields.isNotEmpty()
+                val open = expandable && obj.identity in expanded
+                val face = faceOf(obj, expandable)
+                val headerWidth = face.width(m)
+                val body = if (open) bodyOf(obj, headerWidth, m) else null
+                val width = body?.width ?: headerWidth
+                val height = m.cardHeight + (body?.height ?: 0)
+
+                val alignY = if (obj.fromCard >= 0) {
+                    cardHomes[obj.fromCard].let { it.y + it.height / 2 }
+                } else {
+                    val parentHome = objectHomes[obj.fromObject]
+                    val row = objectBoxes[obj.fromObject].rows.firstOrNull { it.target == index }
+                    if (row != null) parentHome.y + row.y + m.rowHeight / 2 else parentHome.y + m.cardHeight / 2
+                }
+                val top = max(cursor[obj.column], alignY - m.cardHeight / 2)
+                val home = Rectangle(columnX[obj.column], top, width, height)
+                cursor[obj.column] = top + height + m.gap
+                val box = Box(
+                    placed(home, moved[obj.identity]), face.fitted(width, m), obj.identity, obj.identity, obj.identity,
+                    tooltipOf(obj), expandable, open, body?.rows.orEmpty(), m,
+                )
+                objectHomes += home
+                objectBoxes += box
+                boxes += box
+            }
+
+            val edges = ArrayList<Edge>()
+            fun connect(from: Box, to: Box, row: Row?) {
+                val edge = Edge(from, to, row, m)
+                edges += edge
+                from.edges += edge
+                if (to !== from) to.edges += edge
+            }
+            cards.forEachIndexed { index, card -> if (card.target >= 0) connect(cardBoxes[index], objectBoxes[card.target], null) }
+            model.objects.forEachIndexed { index, obj ->
+                val box = objectBoxes[index]
+                if (box.expanded) {
+                    for (row in box.rows) if (row.target >= 0) connect(box, objectBoxes[row.target], row)
+                } else {
+                    // Collapsed: one arrow per object its hidden fields point to, from the card itself.
+                    for (target in obj.fields.mapTo(LinkedHashSet()) { it.target }) if (target >= 0) connect(box, objectBoxes[target], null)
+                }
+            }
+
+            // Room on the right for edges looping back from the last column.
+            val width = (boxes.maxOfOrNull { it.rect.x + it.rect.width } ?: 0) + m.columnGap
+            val height = max(y, (boxes.maxOfOrNull { it.rect.y + it.rect.height } ?: 0) + m.pad)
+            return CanvasLayout(boxes, titles, edges, Dimension(width, height), m)
+        }
+
+        private fun placed(home: Rectangle, at: Point?): Rectangle =
+            if (at == null) home else Rectangle(at.x, at.y, home.width, home.height)
+
+        /**
+         * Elements that are all plain values (no pointer among them) pack into a grid, row after
+         * row — dense, like the memory they sit in. Anything else is a list, one line per field or
+         * element: name, value, type.
+         */
+        private fun bodyOf(obj: CanvasObject, headerWidth: Int, m: Metrics): Body =
+            if (obj.indexed && obj.fields.none { it.target >= 0 }) gridBody(obj.fields, headerWidth, m) else listBody(obj.fields, obj.indexed, headerWidth, m)
+
+        private fun listBody(fields: List<CanvasSlot>, indexed: Boolean, headerWidth: Int, m: Metrics): Body {
+            val names = fields.map { rowName(it, indexed) }
+            val values = fields.map(::shownValue)
+            val types = fields.map { shortType(it.identity?.typeName ?: it.type) }
+            val nameColumn = min(names.maxOf(m.nameMetrics::stringWidth), m.maxNameColumn)
+            val valueX = m.bar + m.rowGap + nameColumn + m.rowGap
+            val content = valueX + values.maxOf(m.rowMetrics::stringWidth) + m.rowGap + types.maxOf(m.typeMetrics::stringWidth)
+            val width = max(headerWidth, content + 2 * m.pad).coerceIn(m.minWidth, m.maxWidth)
+            val inner = width - 2 * m.pad
+            val rows = fields.mapIndexed { index, field ->
+                val type = ellipsize(types[index], inner / 3, m.typeMetrics)
+                val typeWidth = m.typeMetrics.stringWidth(type)
+                val valueRoom = inner - valueX - (if (type.isEmpty()) 0 else typeWidth + m.rowGap)
+                Row(
+                    m.pad, m.cardHeight + m.bodyPad + index * m.rowHeight, inner,
+                    ellipsize(names[index], nameColumn, m.nameMetrics), ellipsize(values[index], valueRoom, m.rowMetrics), type,
+                    valueX, typeWidth, field.kind, field.change, field.identity, field.target, tooltipOf(field),
+                )
+            }
+            return Body(rows, width, 2 * m.bodyPad + fields.size * m.rowHeight)
+        }
+
+        private fun gridBody(fields: List<CanvasSlot>, headerWidth: Int, m: Metrics): Body {
+            val names = fields.map { rowName(it, indexed = true) }
+            val values = fields.map(::shownValue)
+            val valueX = m.bar + m.rowGap + names.maxOf(m.nameMetrics::stringWidth) + m.rowGap / 2
+            val maxInner = m.maxWidth - 2 * m.pad
+            val cell = min(valueX + values.maxOf(m.rowMetrics::stringWidth) + m.cellPad, maxInner)
+            val columns = minOf(maxInner / cell, MAX_GRID_COLUMNS, fields.size)
+            val width = max(headerWidth, columns * cell + 2 * m.pad).coerceIn(m.minWidth, m.maxWidth)
+            val rows = fields.mapIndexed { index, field ->
+                Row(
+                    m.pad + index % columns * cell, m.cardHeight + m.bodyPad + index / columns * m.rowHeight, cell - m.cellPad,
+                    names[index], ellipsize(values[index], cell - m.cellPad - valueX, m.rowMetrics), "",
+                    valueX, 0, field.kind, field.change, field.identity, field.target, tooltipOf(field),
+                )
+            }
+            val lines = (fields.size + columns - 1) / columns
+            return Body(rows, width, 2 * m.bodyPad + lines * m.rowHeight)
+        }
+    }
+}
+
+/** `0` → `[0]`: elements read as indices; `[0]` and field names stay as they are. */
+private fun rowName(slot: CanvasSlot, indexed: Boolean): String =
+    if (indexed && slot.name.all(Char::isDigit)) "[${slot.name}]" else slot.name
+
+/** A pointer shows the address it holds; so does an object with no text of its own. Anything else, its value. */
+private fun shownValue(slot: CanvasSlot): String {
+    val address = slot.identity?.let { "#${it.id}" }
+    val value = slot.value.trim()
+    return if (address != null && (slot.target >= 0 || value.isEmpty())) address else value
+}
+
+private fun faceOf(slot: CanvasSlot): Face {
+    val value = shownValue(slot)
+    // A plain object value (a String) keeps its own address in the corner; where the value already is the address, it isn't repeated.
+    val address = slot.identity?.let { "#${it.id}" }.takeIf { it != value }.orEmpty()
+    return Face(
+        name = slot.name, type = shortType(slot.identity?.typeName ?: slot.type), value = value, address = address,
+        kind = slot.kind, change = slot.change, reference = slot.target >= 0, expandable = false,
+    )
+}
+
+private fun faceOf(obj: CanvasObject, expandable: Boolean): Face {
+    val type = shortType(obj.identity.typeName)
+    // A plain object has no value text of its own (a collection has `size = 3`): its class name stands in.
+    return Face(
+        name = "", type = type, value = obj.value.trim().ifEmpty { type },
+        address = "#${obj.identity.id}", kind = obj.kind, change = obj.change, reference = false, expandable = expandable,
+    )
+}
+
+private fun tooltipOf(slot: CanvasSlot): String =
+    listOfNotNull(slot.name, slot.identity?.typeName ?: slot.type, shownValue(slot).ifEmpty { null }).joinToString("  ·  ")
+
+private fun tooltipOf(obj: CanvasObject): String =
+    listOfNotNull(obj.identity.typeName, obj.value.trim().ifEmpty { null }, "#${obj.identity.id}").joinToString("  ·  ")
+
+/** `java.util.ArrayList@1508` → `ArrayList`: the id is on the card already, the package is noise. */
+private fun shortType(type: String?): String = type?.substringBefore('@')?.substringAfterLast('.').orEmpty()
+
+/** Cut to [width] pixels with an ellipsis, measuring char by char — one pass, no repeated full-string measuring. */
+private fun ellipsize(text: String, width: Int, metrics: FontMetrics): String {
+    if (metrics.stringWidth(text) <= width) return text
+    val budget = width - metrics.stringWidth(ELLIPSIS)
+    if (budget <= 0) return ""
+    var used = 0
+    var end = 0
+    while (end < text.length) {
+        val next = used + metrics.charWidth(text[end])
+        if (next > budget) break
+        used = next
+        end++
+    }
+    return text.substring(0, end) + ELLIPSIS
+}
+
+private const val ELLIPSIS = "…"

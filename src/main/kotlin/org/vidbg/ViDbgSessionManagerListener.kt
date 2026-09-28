@@ -25,7 +25,7 @@ class ViDbgSessionManagerListener(private val project: Project) : XDebuggerManag
             }
 
             override fun sessionStopped() {
-                project.service<ViDbgState>().onResumed()
+                project.service<ViDbgState>().onStopped()
             }
 
             // Fired by rebuildViews(): renderer/presentation settings changed, or HotSwap.

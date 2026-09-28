@@ -36,6 +36,7 @@ class ViDbgPanel : JPanel(BorderLayout()) {
             }
         }
         variablesList.cellRenderer = RowRenderer()
+        variablesList.emptyText.text = "No suspended debug session"
         variablesList.addListSelectionListener {
             // Highlighting depends on the selection, but a selection change only repaints the two rows involved.
             variablesList.repaint()
@@ -87,6 +88,8 @@ class ViDbgPanel : JPanel(BorderLayout()) {
             applyingSceneUpdate = false
         }
     }
+
+    fun forgetSession() = canvas.forgetSession()
 
     fun renderView(view: SceneView) {
         variablesModel.clear()
