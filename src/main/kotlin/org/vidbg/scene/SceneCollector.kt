@@ -46,5 +46,15 @@ private fun resolveScenes(
     active: XExecutionStack?,
     enricher: ValueEnricher,
 ): List<Scene> = stacks.mapNotNull { stack ->
-    enricher.resolveTopFrame(process, stack)?.let { frame -> Scene(stack.displayName, stack === active, frame) }
+    enricher.resolveTopFrame(process, stack)?.let { frame ->
+        Scene(
+            stack.displayName,
+            stack === active,
+            frame,
+            enricher.locksOf(process, stack),
+            // A full heap walk per call (see ValueEnricher.referrersOf) — one per pause, for the
+            // thread that actually stopped, not one per scene.
+            if (stack === active) enricher.referrersOf(process, stack, max = 5) else emptyList(),
+        )
+    }
 }

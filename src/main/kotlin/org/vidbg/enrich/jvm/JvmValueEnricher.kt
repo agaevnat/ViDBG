@@ -17,7 +17,9 @@ import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
+import com.sun.jdi.IncompatibleThreadStateException
 import com.sun.jdi.ObjectReference
+import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueEnricher
 
@@ -37,7 +39,7 @@ class JvmValueEnricher : ValueEnricher {
 
     override fun identityOf(value: XValue): ObjectIdentity? {
         val jdiValue = (value as? JavaValue)?.descriptor?.value as? ObjectReference ?: return null
-        return ObjectIdentity(jdiValue.uniqueID(), jdiValue.referenceType().name())
+        return identityOf(jdiValue)
     }
 
     override fun typeOf(value: XValue): String? =
@@ -60,6 +62,54 @@ class JvmValueEnricher : ValueEnricher {
             null
         }
     }
+
+    override fun locksOf(process: XDebugProcess, stack: XExecutionStack): List<FormattedEntry> {
+        val javaStack = stack as? JavaExecutionStack ?: return emptyList()
+        val thread = javaStack.threadProxy.threadReference
+        val vm = thread.virtualMachine()
+
+        return try {
+            val entries = mutableListOf<FormattedEntry>()
+            if (vm.canGetOwnedMonitorInfo()) {
+                val owned = thread.ownedMonitors()
+                owned.forEachIndexed { index, monitor ->
+                    val name = if (owned.size == 1) "owns" else "owns[$index]"
+                    entries += FormattedEntry(name, monitor.referenceType().name(), monitor.toString(), identityOf(monitor))
+                }
+            }
+            if (vm.canGetCurrentContendedMonitor()) {
+                thread.currentContendedMonitor()?.let { monitor ->
+                    entries += FormattedEntry("waitingOn", monitor.referenceType().name(), monitor.toString(), identityOf(monitor))
+                }
+            }
+            entries
+        } catch (e: IncompatibleThreadStateException) {
+            emptyList()
+        }
+    }
+
+    override fun referrersOf(process: XDebugProcess, stack: XExecutionStack, max: Int): List<FormattedEntry> {
+        val javaStack = stack as? JavaExecutionStack ?: return emptyList()
+
+        return try {
+            // Re-derive the frame proxy rather than threading it through from resolveTopFrame —
+            // keeps this capability self-contained like locksOf, at the cost of one extra (cheap)
+            // JDI round trip.
+            val frameProxy = javaStack.threadProxy.frame(0) ?: return emptyList()
+            val self = frameProxy.thisObject() ?: return emptyList()
+            val vm = self.virtualMachine()
+            if (!vm.canGetInstanceInfo()) return emptyList()
+
+            self.referringObjects(max.toLong()).mapIndexed { index, referrer ->
+                FormattedEntry("referrerOfThis[$index]", referrer.referenceType().name(), referrer.toString(), identityOf(referrer))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun identityOf(ref: ObjectReference): ObjectIdentity =
+        ObjectIdentity(ref.uniqueID(), ref.referenceType().name())
 
     override fun globalsOf(project: Project, frame: XStackFrame, onDone: (List<Pair<String, XValue>>) -> Unit) {
         val position = frame.sourcePosition

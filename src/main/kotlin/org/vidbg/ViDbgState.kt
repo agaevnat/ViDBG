@@ -3,6 +3,7 @@ package org.vidbg
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
+import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.scene.Scene
 import org.vidbg.snapshot.VariableSnapshot
@@ -40,11 +41,16 @@ class ViDbgState(private val project: Project) {
         if (index !in scenes.indices) return
         selected = index
         runOnEdt { onScenesChanged?.invoke(scenes, selected) }
-        scenes[selected].topFrame.collectVariables(project, enricher) { result ->
-            variables = result
+        val scene = scenes[selected]
+        val extras = scene.locks.asSnapshots("Locks") + scene.referrers.asSnapshots("Referrers of this")
+        scene.topFrame.collectVariables(project, enricher) { result ->
+            variables = extras + result
             runOnEdt { onVariablesChanged?.invoke(variables) }
         }
     }
+
+    private fun List<FormattedEntry>.asSnapshots(scope: String): List<VariableSnapshot> =
+        map { entry -> VariableSnapshot(entry.name, entry.type, entry.value, false, scope, entry.identity) }
 
     private fun runOnEdt(action: () -> Unit) {
         val application = ApplicationManager.getApplication()
