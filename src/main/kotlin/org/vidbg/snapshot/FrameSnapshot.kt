@@ -1,8 +1,8 @@
 package org.vidbg.snapshot
 
 import com.intellij.openapi.editor.colors.TextAttributesKey
-import com.intellij.openapi.project.Project
 import com.intellij.ui.SimpleTextAttributes
+import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XCompositeNode
 import com.intellij.xdebugger.frame.XDebuggerTreeNodeHyperlink
 import com.intellij.xdebugger.frame.XFullValueEvaluator
@@ -14,31 +14,53 @@ import com.intellij.xdebugger.frame.XValueGroup
 import com.intellij.xdebugger.frame.XValueNode
 import com.intellij.xdebugger.frame.XValuePlace
 import com.intellij.xdebugger.frame.presentation.XValuePresentation
+import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ValueEnricher
 import javax.swing.Icon
 
 /**
  * Locals of a container, pulled lazily on demand — same expand model real debuggers use.
  * Also expands any groups the debugger attaches (e.g. Java's "Static" group for the current
- * frame's class), flattened into the same list with [VariableSnapshot.scope] set to the group
- * name — plus, when called directly on a frame, whatever [ValueEnricher.globalsOf] contributes
- * (statics declared anywhere in the source file, not just the current method's own class).
+ * frame's class), flattened into the same list with [VariableSnapshot.scope] set to the group name.
  */
-fun XValueContainer.collectVariables(project: Project, enricher: ValueEnricher?, onDone: (List<VariableSnapshot>) -> Unit) {
-    var pending = 2
-    val collected = mutableListOf<VariableSnapshot>()
+fun XValueContainer.collectVariables(enricher: ValueEnricher?, onDone: (List<VariableSnapshot>) -> Unit) {
+    collectScoped(enricher, scope = null, onDone)
+}
 
-    fun receive(batch: List<VariableSnapshot>) {
-        collected += batch
-        if (--pending == 0) onDone(collected)
+/**
+ * Evaluates [declarations] through the frame's own evaluator — plain XDebugger API, no
+ * per-language code. Constants already read this session ([GlobalDeclaration.isConstant]) come
+ * from [constants] instead of being evaluated again; newly read ones are added to it.
+ */
+fun XStackFrame.collectGlobals(
+    declarations: List<GlobalDeclaration>,
+    enricher: ValueEnricher?,
+    constants: MutableMap<String, VariableSnapshot>,
+    onDone: (List<VariableSnapshot>) -> Unit,
+) {
+    val evaluator = evaluator
+    val position = sourcePosition
+    val pending = declarations.filterNot { it.isConstant && it.key in constants }
+    if (pending.isEmpty() || evaluator == null || position == null) {
+        onDone(declarations.mapNotNull { constants[it.key] })
+        return
     }
 
-    collectScoped(enricher, scope = null, ::receive)
+    val join = Join<Pair<String, XValue>?>(pending.size) { evaluated ->
+        resolveValues(evaluated.filterNotNull(), enricher, "Globals") { fresh ->
+            val freshByName = fresh.associateBy { it.name }
+            for (declaration in pending) {
+                if (declaration.isConstant) freshByName[declaration.displayName]?.let { constants[declaration.key] = it }
+            }
+            onDone(declarations.mapNotNull { freshByName[it.displayName] ?: constants[it.key] })
+        }
+    }
 
-    if (this is XStackFrame && enricher != null) {
-        enricher.globalsOf(project, this) { globals -> resolveValues(globals, enricher, "Globals", ::receive) }
-    } else {
-        receive(emptyList())
+    pending.forEachIndexed { index, declaration ->
+        evaluator.evaluate(declaration.expression, object : XDebuggerEvaluator.XEvaluationCallback {
+            override fun evaluated(value: XValue) = join.put(index, declaration.displayName to value)
+            override fun errorOccurred(errorMessage: String) = join.put(index, null)
+        }, position)
     }
 }
 
@@ -59,17 +81,12 @@ private fun XValueContainer.collectScoped(enricher: ValueEnricher?, scope: Strin
 
             if (!last) return
 
-            var pending = 1 + allGroups.size
-            val collected = mutableListOf<VariableSnapshot>()
-
-            fun receive(batch: List<VariableSnapshot>) {
-                collected += batch
-                if (--pending == 0) onDone(collected)
-            }
-
-            resolveValues(allEntries, enricher, scope, ::receive)
-            for (group in allGroups) {
-                group.collectScoped(enricher, group.name, ::receive)
+            // Slot 0 is this container's own entries, then one slot per group — fixed order,
+            // whatever order the async parts actually finish in.
+            val join = Join<List<VariableSnapshot>>(1 + allGroups.size) { onDone(it.flatten()) }
+            resolveValues(allEntries, enricher, scope) { join.put(0, it) }
+            allGroups.forEachIndexed { index, group ->
+                group.collectScoped(enricher, group.name) { join.put(index + 1, it) }
             }
         }
 
@@ -88,19 +105,12 @@ private fun resolveValues(
     scope: String?,
     onDone: (List<VariableSnapshot>) -> Unit,
 ) {
-    if (entries.isEmpty()) {
-        onDone(emptyList())
-        return
-    }
-
-    val results = arrayOfNulls<VariableSnapshot>(entries.size)
-    var remaining = entries.size
+    val join = Join<VariableSnapshot>(entries.size, onDone)
 
     entries.forEachIndexed { index, (name, xValue) ->
         xValue.computePresentation(object : XValueNode {
             override fun setPresentation(icon: Icon?, type: String?, value: String, hasChildren: Boolean) {
-                results[index] = VariableSnapshot(name, type ?: enricher?.typeOf(xValue), value, hasChildren, scope, enricher?.identityOf(xValue))
-                if (--remaining == 0) onDone(results.filterNotNull())
+                join.put(index, VariableSnapshot(name, type ?: enricher?.typeOf(xValue), value, hasChildren, scope, enricher?.identityOf(xValue)))
             }
 
             override fun setPresentation(icon: Icon?, presentation: XValuePresentation, hasChildren: Boolean) {
@@ -116,8 +126,7 @@ private fun resolveValues(
                     override fun renderSpecialSymbol(symbol: String) { text.append(symbol) }
                     override fun renderError(error: String) { text.append(error) }
                 })
-                results[index] = VariableSnapshot(name, presentation.type ?: enricher?.typeOf(xValue), text.toString(), hasChildren, scope, enricher?.identityOf(xValue))
-                if (--remaining == 0) onDone(results.filterNotNull())
+                join.put(index, VariableSnapshot(name, presentation.type ?: enricher?.typeOf(xValue), text.toString(), hasChildren, scope, enricher?.identityOf(xValue)))
             }
 
             override fun setFullValueEvaluator(fullValueEvaluator: XFullValueEvaluator) = Unit

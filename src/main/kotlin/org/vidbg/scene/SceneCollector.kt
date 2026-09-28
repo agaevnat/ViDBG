@@ -32,7 +32,7 @@ fun XDebugSession.collectScenes(process: XDebugProcess, enricher: ValueEnricher?
 
     suspendContext.computeExecutionStacks(object : XSuspendContext.XExecutionStackContainer {
         override fun addExecutionStack(stacks: MutableList<out XExecutionStack>, last: Boolean) {
-            allStacks += stacks.filter { enricher.isRelevantThread(it.displayName) }
+            allStacks += stacks.filter { enricher.isRelevantThread(it) }
             if (last) onDone(resolveScenes(process, allStacks, active, enricher))
         }
 
@@ -54,7 +54,7 @@ private fun resolveScenes(
             enricher.locksOf(process, stack),
             // A full heap walk per call (see ValueEnricher.referrersOf) — one per pause, for the
             // thread that actually stopped, not one per scene.
-            if (stack === active) enricher.referrersOf(process, stack, max = 5) else emptyList(),
+            if (stack === active) enricher.referrersOf(frame, max = 5) else emptyList(),
         )
     }
 }
