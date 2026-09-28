@@ -12,6 +12,8 @@ data class Scene(
     val threadName: String,
     val isCurrent: Boolean,
     val topFrame: XStackFrame,
+    /** The frame as the IDE's frames list shows it (`mainTask:31, Main`). */
+    val frameTitle: String,
     val key: Any?,
     val locks: ThreadLocks = ThreadLocks.NONE,
     /**

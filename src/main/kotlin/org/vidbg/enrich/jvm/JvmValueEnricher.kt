@@ -23,12 +23,16 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
+import com.sun.jdi.ArrayType
+import com.sun.jdi.BooleanType
+import com.sun.jdi.CharType
 import com.sun.jdi.ClassType
 import com.sun.jdi.IncompatibleThreadStateException
 import com.sun.jdi.InternalException
 import com.sun.jdi.InvalidStackFrameException
 import com.sun.jdi.ObjectCollectedException
 import com.sun.jdi.ObjectReference
+import com.sun.jdi.PrimitiveType
 import com.sun.jdi.ThreadReference
 import com.sun.jdi.VMDisconnectedException
 import org.vidbg.enrich.FormattedEntry
@@ -36,12 +40,17 @@ import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ThreadLocks
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.enrich.ValueKind
 
 /** Values shown as a leaf: their fields (a String's byte[] and hash, a box's value) are noise. Enums too. */
 private val OPAQUE_TYPES = setOf(
     "java.lang.String", "java.lang.Class",
     "java.lang.Boolean", "java.lang.Byte", "java.lang.Character", "java.lang.Short",
     "java.lang.Integer", "java.lang.Long", "java.lang.Float", "java.lang.Double",
+)
+
+private val BOXED_NUMBERS = setOf(
+    "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long", "java.lang.Float", "java.lang.Double",
 )
 
 /** JVM housekeeping threads with no interpretable Java frame of interest — never worth a scene. */
@@ -69,6 +78,23 @@ class JvmValueEnricher : ValueEnricher {
 
     override fun typeOf(value: XValue): String? = jdiOr(null) {
         (value as? JavaValue)?.descriptor?.type?.name()
+    }
+
+    override fun kindOf(value: XValue): ValueKind = jdiOr(ValueKind.OTHER) {
+        val descriptor = (value as? JavaValue)?.descriptor ?: return@jdiOr ValueKind.OTHER
+        val jdiValue = descriptor.value ?: return@jdiOr ValueKind.NULL
+        when (val type = jdiValue.type()) {
+            is BooleanType -> ValueKind.BOOLEAN
+            is CharType -> ValueKind.TEXT
+            is PrimitiveType -> ValueKind.NUMBER
+            is ArrayType -> ValueKind.ARRAY
+            else -> when (type.name()) {
+                "java.lang.String", "java.lang.Character" -> ValueKind.TEXT
+                "java.lang.Boolean" -> ValueKind.BOOLEAN
+                in BOXED_NUMBERS -> ValueKind.NUMBER
+                else -> ValueKind.OBJECT
+            }
+        }
     }
 
     // Real locals, `this` and arguments have their own descriptors; the platform's extra
@@ -100,6 +126,13 @@ class JvmValueEnricher : ValueEnricher {
         val thread = (stack as? JavaExecutionStack)?.threadProxy?.threadReference ?: return@jdiOr null
         val method = (frame as? JavaStackFrame)?.stackFrameProxy?.location()?.method() ?: return@jdiOr null
         thread.uniqueID() to method
+    }
+
+    // A frame made by resolveTopFrame has a fresh descriptor whose label was never computed, so its
+    // customizePresentation renders nothing; the frame's JDI location has everything the label would.
+    override fun frameTitleOf(frame: XStackFrame): String? = jdiOr(null) {
+        val location = (frame as? JavaStackFrame)?.stackFrameProxy?.location() ?: return@jdiOr null
+        "${location.method().name()}:${location.lineNumber()}, ${location.declaringType().name().substringAfterLast('.')}"
     }
 
     override fun threadNameOf(stack: XExecutionStack): String? = jdiOr(null) {

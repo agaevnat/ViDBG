@@ -2,9 +2,11 @@ package org.vidbg
 
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.ColoredListCellRenderer
+import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
+import org.vidbg.canvas.GraphCanvas
 import org.vidbg.scene.Scene
 import org.vidbg.snapshot.Change
 import org.vidbg.snapshot.VariableSnapshot
@@ -19,9 +21,13 @@ class ViDbgPanel : JPanel(BorderLayout()) {
     private val sceneCombo = ComboBox(sceneModel)
     private val variablesModel = DefaultListModel<VariableSnapshot>()
     private val variablesList = JBList(variablesModel)
+    private val canvas = GraphCanvas()
 
     private var onSceneSelected: ((Int) -> Unit)? = null
     private var applyingSceneUpdate = false
+
+    /** Set while one side follows the other's selection, so the follow doesn't echo back. */
+    private var syncingSelection = false
 
     init {
         sceneCombo.addActionListener {
@@ -30,11 +36,37 @@ class ViDbgPanel : JPanel(BorderLayout()) {
             }
         }
         variablesList.cellRenderer = RowRenderer()
-        // Highlighting depends on the selection, but a selection change only repaints the two rows involved.
-        variablesList.addListSelectionListener { variablesList.repaint() }
+        variablesList.addListSelectionListener {
+            // Highlighting depends on the selection, but a selection change only repaints the two rows involved.
+            variablesList.repaint()
+            if (!syncingSelection) following { canvas.select(variablesList.selectedValue?.identity) }
+        }
+        canvas.onSelect = { identity ->
+            following {
+                val row = identity?.let { id -> (0 until variablesModel.size()).firstOrNull { variablesModel[it].identity == id } } ?: -1
+                if (row >= 0) {
+                    variablesList.selectedIndex = row
+                    variablesList.ensureIndexIsVisible(row)
+                } else {
+                    variablesList.clearSelection()
+                }
+            }
+        }
 
+        val splitter = OnePixelSplitter(true, "ViDBG.canvas.proportion", 0.65f)
+        splitter.firstComponent = JBScrollPane(canvas)
+        splitter.secondComponent = JBScrollPane(variablesList)
         add(sceneCombo, BorderLayout.NORTH)
-        add(JBScrollPane(variablesList), BorderLayout.CENTER)
+        add(splitter, BorderLayout.CENTER)
+    }
+
+    private inline fun following(action: () -> Unit) {
+        syncingSelection = true
+        try {
+            action()
+        } finally {
+            syncingSelection = false
+        }
     }
 
     fun bindSceneSelection(callback: (Int) -> Unit) {
@@ -56,9 +88,10 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         }
     }
 
-    fun renderVariables(variables: List<VariableSnapshot>) {
+    fun renderView(view: SceneView) {
         variablesModel.clear()
-        variablesModel.addAll(variables)
+        variablesModel.addAll(view.rows)
+        canvas.setModel(view.canvas)
     }
 
     /**

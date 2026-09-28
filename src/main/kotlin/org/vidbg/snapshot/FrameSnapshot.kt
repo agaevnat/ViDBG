@@ -18,6 +18,7 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.xdebugger.impl.ui.XDebuggerUIConstants
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.enrich.ValueKind
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.Icon
@@ -153,8 +154,13 @@ private fun resolveValues(
         val settled = AtomicBoolean()
         var fallbackScheduled = false
 
-        fun resolved(type: String?, value: String) =
-            Resolved(VariableSnapshot(name, type ?: enricher?.typeOf(xValue), value, scope, enricher?.identityOf(xValue)), xValue)
+        fun resolved(type: String?, value: String) = Resolved(
+            VariableSnapshot(
+                name, type ?: enricher?.typeOf(xValue), value, scope, enricher?.identityOf(xValue),
+                kind = enricher?.kindOf(xValue) ?: ValueKind.OTHER,
+            ),
+            xValue,
+        )
 
         // hasChildren isn't taken: the JVM reports it asynchronously too, and the graph scan
         // decides what to expand by identity instead.

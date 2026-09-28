@@ -6,10 +6,10 @@ import org.vidbg.snapshot.Resolved
 import org.vidbg.snapshot.VariableSnapshot
 
 /**
- * A run of roots shown together. [diffKey] identifies the scope across pauses (a scene's
- * locals, a file's globals) so its roots get change markers; null shows them without any.
+ * A run of roots shown together under [title]. [diffKey] identifies the scope across pauses (a
+ * scene's locals, a file's globals) so its roots get change markers; null shows them without any.
  */
-internal class RootSection(val roots: List<Resolved>, val diffKey: Any?)
+internal class RootSection(val title: String, val roots: List<Resolved>, val diffKey: Any?)
 
 /**
  * Flattens what [scan] read into display rows: each root, then its object's fields depth first,
@@ -31,7 +31,7 @@ internal fun SessionGraph.rows(sections: List<RootSection>, pauseNo: Int): List<
             val backReference = target != null && target in shown
             rows += VariableSnapshot(
                 name = fieldPath, type = field.type, value = field.value, scope = null,
-                identity = target, depth = depth, change = diff?.changeAt(index), backReference = backReference,
+                identity = target, depth = depth, change = diff?.changeAt(index), backReference = backReference, kind = field.kind,
             )
             if (target != null && !backReference) {
                 shown += target
@@ -41,7 +41,7 @@ internal fun SessionGraph.rows(sections: List<RootSection>, pauseNo: Int): List<
         diff?.removed?.forEach { field ->
             rows += VariableSnapshot(
                 name = fieldPath(path, field.name), type = field.type, value = field.value,
-                scope = null, identity = field.target, depth = depth, change = Change.REMOVED,
+                scope = null, identity = field.target, depth = depth, change = Change.REMOVED, kind = field.kind,
             )
         }
     }

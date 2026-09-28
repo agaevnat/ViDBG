@@ -21,6 +21,9 @@ class ObjectIdentity(val id: Long, val typeName: String, @Suppress("unused") pri
     override fun toString(): String = "#$id"
 }
 
+/** What a value is — for how it's drawn, not its exact type. A reference has the kind of the object it references. */
+enum class ValueKind { NUMBER, BOOLEAN, TEXT, NULL, OBJECT, ARRAY, OTHER }
+
 /** A value read straight from the debugger backend (JDI) with no XValue behind it to lazily resolve — already formatted. */
 data class FormattedEntry(val name: String, val type: String?, val value: String, val identity: ObjectIdentity?)
 
@@ -60,6 +63,9 @@ interface ValueEnricher {
     /** Declared type when the platform's own presentation omits it (e.g. primitives, String). */
     fun typeOf(value: XValue): String? = null
 
+    /** From the debugger's own type information, never guessed from display text. */
+    fun kindOf(value: XValue): ValueKind = ValueKind.OTHER
+
     /**
      * True for values whose children are implementation noise rather than structure — the graph
      * shows them as a leaf even though the debugger could expand them (JVM: a String's byte[]).
@@ -95,6 +101,12 @@ interface ValueEnricher {
 
     /** False to exclude a thread's scene entirely (e.g. runtime housekeeping threads with no interesting state). */
     fun isRelevantThread(stack: XExecutionStack): Boolean = true
+
+    /**
+     * The frame as the IDE's frames list names it (`mainTask:31, Main`), when the frame's own
+     * presentation can't give it. Null: use [XStackFrame.customizePresentation].
+     */
+    fun frameTitleOf(frame: XStackFrame): String? = null
 
     /** The thread's own name, without the state and ids a stack's display name adds. */
     fun threadNameOf(stack: XExecutionStack): String? = null

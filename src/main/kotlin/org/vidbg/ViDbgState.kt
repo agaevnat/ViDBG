@@ -11,7 +11,9 @@ import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.graph.CanvasModel
 import org.vidbg.graph.RootSection
+import org.vidbg.graph.canvas
 import org.vidbg.graph.rows
 import org.vidbg.graph.scan
 import org.vidbg.scene.Scene
@@ -43,14 +45,14 @@ class ViDbgState(private val project: Project) {
             if (value != null && scenes.isNotEmpty()) runOnEdt { value(scenes, selected) }
         }
 
-    var onVariablesChanged: ((List<VariableSnapshot>) -> Unit)? = null
+    var onViewChanged: ((SceneView) -> Unit)? = null
         set(value) {
             field = value
-            value?.let { callback -> runOnEdt { callback(variables) } }
+            value?.let { callback -> runOnEdt { callback(view) } }
         }
 
     private var scenes: List<Scene> = emptyList()
-    private var variables: List<VariableSnapshot> = emptyList()
+    private var view = SceneView.EMPTY
     private var source: PauseSource? = null
     private var pause = PauseCache()
     private var selected = 0
@@ -162,13 +164,15 @@ class ViDbgState(private val project: Project) {
             // so the graph hangs under the real variable and these become back-references.
             val (lineValues, locals) = frameChildren.partition { it.xValue != null && enricher?.isLineExpression(it.xValue) == true }
             val sections = listOf(
-                RootSection(locals, scene.key),
-                RootSection(globals, scene.topFrame.sourcePosition?.file?.let(::GlobalsScope)),
+                RootSection(scene.frameTitle.ifEmpty { "Frame" }, locals, scene.key),
+                RootSection("Globals", globals, scene.topFrame.sourcePosition?.file?.let(::GlobalsScope)),
                 // Not diffed: which expressions the platform shows changes with every line.
-                RootSection(lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }, diffKey = null),
+                RootSection("On this line", lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }, diffKey = null),
             )
             enqueueScan { done ->
                 graph.scan(pauseNo, sections.flatMap { it.roots }, enricher) {
+                    // Canvas first: show() fires on rows, and must find the canvas already there.
+                    pause.canvas[index] = graph.canvas(sections, pauseNo)
                     pause.rows[index] = graph.rows(sections, pauseNo)
                     show(request, pause, index)
                     done()
@@ -239,9 +243,8 @@ class ViDbgState(private val project: Project) {
         if (request != latestRequest) return@runOnEdt
         val rows = pause.rows[index] ?: return@runOnEdt
         val scene = scenes.getOrNull(index) ?: return@runOnEdt
-        val list = scene.headerRows() + pause.referrers[index].orEmpty() + rows
-        variables = list
-        onVariablesChanged?.invoke(list)
+        view = SceneView(scene.headerRows() + pause.referrers[index].orEmpty() + rows, pause.canvas[index] ?: CanvasModel.EMPTY)
+        onViewChanged?.invoke(view)
     }
 
     /**
@@ -270,6 +273,13 @@ private const val SCAN_TIMEOUT_SECONDS = 10L
 private const val MAX_REFERRERS = 5
 private const val REFERRERS_SCOPE = "Referrers of this"
 
+/** What the panel shows for the selected scene: the inspector's rows and the canvas. */
+class SceneView(val rows: List<VariableSnapshot>, val canvas: CanvasModel) {
+    companion object {
+        val EMPTY = SceneView(emptyList(), CanvasModel.EMPTY)
+    }
+}
+
 /** Where a pause came from — enough to read it later, while it lasts. */
 private class PauseSource(
     val session: XDebugSession,
@@ -284,6 +294,7 @@ private data class GlobalsScope(val file: VirtualFile)
 /** Everything read during one pause. Valid only while the VM stays suspended; replaced wholesale on the next pause. */
 private class PauseCache {
     val rows = ConcurrentHashMap<Int, List<VariableSnapshot>>()
+    val canvas = ConcurrentHashMap<Int, CanvasModel>()
     val globals = ConcurrentHashMap<VirtualFile, List<Resolved>>()
     val referrers = ConcurrentHashMap<Int, List<VariableSnapshot>>()
 

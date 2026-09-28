@@ -12,7 +12,7 @@ class ViDbgToolWindowFactory : ToolWindowFactory {
         val panel = ViDbgPanel()
         val state = project.service<ViDbgState>()
         state.onScenesChanged = panel::renderScenes
-        state.onVariablesChanged = panel::renderVariables
+        state.onViewChanged = panel::renderView
         panel.bindSceneSelection { index -> state.selectScene(index) }
         // Hidden tool window, other tab, collapsed stripe: nothing is read from the debugger then.
         panel.addHierarchyListener { event ->

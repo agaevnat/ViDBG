@@ -1,5 +1,6 @@
 package org.vidbg.scene
 
+import com.intellij.ui.SimpleColoredText
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.frame.XExecutionStack
@@ -50,7 +51,9 @@ private fun resolveScenes(
     val scenes = stacks.mapNotNull { stack ->
         enricher.resolveTopFrame(process, stack)?.let { frame ->
             sceneStacks += stack
-            Scene(stack.displayName, stack === active, frame, enricher.sceneKeyOf(stack, frame), enricher.locksOf(process, stack))
+            // Else the platform's own frame label; rendered here, on the debugger thread, from what the frame already holds.
+            val title = enricher.frameTitleOf(frame) ?: SimpleColoredText().also(frame::customizePresentation).texts.joinToString("")
+            Scene(stack.displayName, stack === active, frame, title, enricher.sceneKeyOf(stack, frame), enricher.locksOf(process, stack))
         }
     }
     val deadlocks = findDeadlocks(scenes)

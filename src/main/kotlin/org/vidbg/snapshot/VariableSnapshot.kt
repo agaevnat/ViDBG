@@ -1,6 +1,7 @@
 package org.vidbg.snapshot
 
 import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.ValueKind
 
 /** One displayed row. */
 data class VariableSnapshot(
@@ -16,6 +17,7 @@ data class VariableSnapshot(
     val change: Change? = null,
     /** The object was already shown above — this row only points at it instead of repeating it. */
     val backReference: Boolean = false,
+    val kind: ValueKind = ValueKind.OTHER,
 )
 
 /** [REMOVED] rows carry the last value seen before the variable, field or element disappeared. */
