@@ -25,36 +25,83 @@ import java.awt.event.MouseEvent
 import java.awt.geom.Path2D
 import java.awt.geom.RoundRectangle2D
 import javax.swing.JComponent
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * The scene as cards and arrows: roots in a column on the left, grouped by section, then the
  * objects they reach in columns by depth. Everything geometric — card shapes, gradients, curves,
  * arrowheads, fitted strings — is built once per layout (per model, theme or scale change);
  * painting, which runs on every scroll, hover and click, only draws what intersects the clip.
+ *
+ * Cards can be dragged. A drag rebuilds only the moved card and its own arrows and repaints only
+ * the area they cover; where the card was left is remembered per scene, so the arrangement
+ * survives stepping.
  */
 class GraphCanvas : JComponent() {
     /** A card was clicked: the identity of the object it shows or references, null for a plain value or empty space. */
     var onSelect: ((ObjectIdentity?) -> Unit)? = null
 
     private var model = CanvasModel.EMPTY
-    private var layout = CanvasLayout.of(model, Metrics(this))
+    private var layout = CanvasLayout.of(model, Metrics(this), moved = emptyMap())
 
     /** The selected card's key: the identity of its object, or the card itself for a plain value. */
     private var selected: Any? = null
 
+    /**
+     * Where the user left cards, per scene ([CanvasModel.sceneKey]), by [Box.placeKey]. In
+     * unscaled units, so a change of IDE zoom keeps the arrangement. Most recent scenes kept.
+     */
+    private val moved = object : LinkedHashMap<Any, HashMap<Any, Point>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, HashMap<Any, Point>>) = size > REMEMBERED_SCENES
+    }
+
+    private var drag: Drag? = null
+
     init {
         isOpaque = true
+        autoscrolls = true // keeps drag events coming while the mouse is past the viewport, so it can scroll along
         toolTipText = "" // registers with the tooltip manager; the text comes per point from getToolTipText(event)
-        addMouseListener(object : MouseAdapter() {
+        val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 val box = layout.hit(e.point)
                 selected = box?.key
                 repaint()
                 onSelect?.invoke(box?.identity)
+                drag = box?.let { Drag(it, e.x - it.rect.x, e.y - it.rect.y, e.point) }
             }
-        })
+
+            override fun mouseDragged(e: MouseEvent) {
+                val drag = drag ?: return
+                // A click that wobbles a pixel or two is still a click, not a move.
+                if (!drag.moving) {
+                    if (abs(e.x - drag.origin.x) + abs(e.y - drag.origin.y) < layout.metrics.dragThreshold) return
+                    drag.moving = true
+                    layout.raise(drag.box)
+                }
+                val width = layout.size.width
+                val height = layout.size.height
+                repaint(layout.move(drag.box, e.x - drag.dx, e.y - drag.dy))
+                // Dragged past the edge: the scroll pane must learn the canvas grew before it can scroll there.
+                if (layout.size.width != width || layout.size.height != height) revalidate()
+                scrollRectToVisible(Rectangle(e.x, e.y, 1, 1))
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                val drag = drag ?: return
+                this@GraphCanvas.drag = null
+                if (!drag.moving) return
+                model.sceneKey?.let { scene ->
+                    val scale = JBUIScale.scale(1f)
+                    val at = Point((drag.box.rect.x / scale).roundToInt(), (drag.box.rect.y / scale).roundToInt())
+                    moved.getOrPut(scene) { HashMap() }[drag.box.placeKey] = at
+                }
+            }
+        }
+        addMouseListener(mouse)
+        addMouseMotionListener(mouse)
     }
 
     fun setModel(model: CanvasModel) {
@@ -79,10 +126,14 @@ class GraphCanvas : JComponent() {
 
     override fun getPreferredSize(): Dimension = layout.size
 
-    override fun getToolTipText(event: MouseEvent): String? = layout.hit(event.point)?.tooltip
+    override fun getToolTipText(event: MouseEvent): String? = if (drag?.moving == true) null else layout.hit(event.point)?.tooltip
 
     private fun relayout() {
-        layout = CanvasLayout.of(model, Metrics(this))
+        drag = null
+        val scale = JBUIScale.scale(1f)
+        val scenePlaces = model.sceneKey?.let(moved::get).orEmpty()
+        val places = scenePlaces.mapValues { (_, at) -> Point((at.x * scale).roundToInt(), (at.y * scale).roundToInt()) }
+        layout = CanvasLayout.of(model, Metrics(this), places)
         revalidate()
         repaint()
     }
@@ -113,6 +164,12 @@ class GraphCanvas : JComponent() {
             }
             for (box in layout.boxes) {
                 if (clip.intersects(box.rect)) paintBox(g, box, box.key == selected, m)
+            }
+            // Anchors over the cards: a dot on the border where a reference leaves its card.
+            for (edge in layout.edges) {
+                if (!edge.from.face.reference || !clip.intersects(edge.bounds)) continue
+                g.color = CardStyle.palette(edge.from.face.kind).accent
+                g.fillOval(edge.startX - m.anchor / 2, edge.startY - m.anchor / 2, m.anchor, m.anchor)
             }
         } finally {
             g.dispose()
@@ -167,14 +224,13 @@ class GraphCanvas : JComponent() {
         g.font = m.addressFont
         g.color = CardStyle.secondary
         g.drawString(face.address, right - face.addressWidth, r.y + r.height - m.pad / 2 - m.addressMetrics.descent)
-
-        if (face.reference) {
-            // The arrow's anchor: where the pointer "leaves" the card.
-            g.color = palette.accent
-            g.fillOval(r.x + r.width - m.anchor / 2, r.y + r.height / 2 - m.anchor / 2, m.anchor, m.anchor)
-        }
         g.composite = composite
     }
+}
+
+/** A drag in progress: the card, where in it the mouse grabbed it, and where the press was. */
+private class Drag(val box: Box, val dx: Int, val dy: Int, val origin: Point) {
+    var moving = false
 }
 
 /** Everything measured: fonts, their metrics and every size, already scaled for the current IDE zoom. */
@@ -199,12 +255,16 @@ private class Metrics(component: JComponent) {
     val badge = JBUI.scale(6)
     val badgeGap = JBUI.scale(4)
     val anchor = JBUI.scale(7)
+    val dragThreshold = JBUI.scale(4)
     val arc = JBUIScale.scale(12f)
     val arrow = JBUIScale.scale(7f)
     val selectionGap = JBUIScale.scale(3f)
 
     /** Half the widest edge stroke, rounded up: what a curve's geometric bounds leave out. */
     val edgeMargin = JBUI.scale(2)
+
+    /** What a card's paint reaches past its rectangle: the selection ring. */
+    val cardMargin = JBUI.scale(6)
     val cardHeight = pad + nameMetrics.height + valueMetrics.height + addressMetrics.height + pad / 2
 
     val borderStroke = BasicStroke(JBUIScale.scale(1.5f))
@@ -258,69 +318,144 @@ private class Face(
 }
 
 /**
- * A laid-out card with its shape and gradients built once. [key]: the identity of the object the
- * card shows or references, or the card itself for a plain value.
+ * A laid-out card; its shape and gradients are rebuilt only when it moves. [key]: the identity of
+ * the object the card shows or references, or the card itself for a plain value. [placeKey]: what
+ * a moved card's place is remembered under — the same card in the same scene on a later pause.
  */
-private class Box(val rect: Rectangle, val face: Face, val key: Any, val identity: ObjectIdentity?, val tooltip: String, m: Metrics) {
-    val shape = RoundRectangle2D.Float(rect.x + 0.5f, rect.y + 0.5f, rect.width - 1f, rect.height - 1f, m.arc, m.arc)
-    val fill: Paint
-    val border: Paint
+private class Box(
+    rect: Rectangle,
+    val face: Face,
+    val key: Any,
+    val placeKey: Any,
+    val identity: ObjectIdentity?,
+    val tooltip: String,
+    m: Metrics,
+) {
+    var rect = rect
+        private set
+
+    /** Every edge touching this card — all that a move of it has to reroute. */
+    val edges = ArrayList<Edge>(2)
+
+    lateinit var shape: RoundRectangle2D.Float
+        private set
+    lateinit var fill: Paint
+        private set
+    lateinit var border: Paint
+        private set
 
     init {
+        build(m)
+    }
+
+    fun moveTo(x: Int, y: Int, m: Metrics) {
+        rect = Rectangle(x, y, rect.width, rect.height)
+        build(m)
+    }
+
+    private fun build(m: Metrics) {
+        shape = RoundRectangle2D.Float(rect.x + 0.5f, rect.y + 0.5f, rect.width - 1f, rect.height - 1f, m.arc, m.arc)
         val palette = CardStyle.palette(face.kind)
+        val x0 = rect.x.toFloat()
+        val y0 = rect.y.toFloat()
         val x1 = rect.maxX.toFloat()
         val y1 = rect.maxY.toFloat()
-        fill = GradientPaint(rect.x.toFloat(), rect.y.toFloat(), palette.fillStart, x1, y1, palette.fillEnd)
-        border = GradientPaint(rect.x.toFloat(), rect.y.toFloat(), palette.start, x1, y1, palette.end)
+        fill = GradientPaint(x0, y0, palette.fillStart, x1, y1, palette.fillEnd)
+        border = GradientPaint(x0, y0, palette.start, x1, y1, palette.end)
     }
 }
 
 /**
- * A reference drawn from [from] to [to], built once. A forward edge (to a later column) is an
- * S-curve from the source's right side into the target's left side. Anything else — same column,
- * earlier column, a self reference — loops out to the right and comes back into the target's
- * right side, so it never crosses cards. Its gradient picks up where the source card's border
- * ends and runs into where the target's begins; the arrowhead follows the curve's final tangent.
+ * A reference drawn from [from] to [to], [route]d again — in place — only when one of its cards
+ * moves. It leaves by the side facing the target and enters by the side facing back: an S-curve
+ * right or left when the cards are apart horizontally, down or up when only vertically. Cards
+ * that overlap — or a self reference — get a loop out to the right instead. The gradient picks
+ * up where the source card's border ends and runs into where the target's begins; the arrowhead
+ * follows the final tangent.
  */
 private class Edge(val from: Box, val to: Box, m: Metrics) {
     val curve = Path2D.Float()
     val head = Path2D.Float()
-    val paint: Paint
-    val headColor: Color
+    val headColor: Color = CardStyle.palette(to.face.kind).start
+    private val startColor: Color = CardStyle.palette(from.face.kind).end
 
-    /** Everything it covers, stroke included — to skip it when outside the repaint clip. */
-    val bounds: Rectangle
+    lateinit var paint: Paint
+        private set
+
+    /** Where it leaves its card — where a reference's anchor dot goes. */
+    var startX = 0
+        private set
+    var startY = 0
+        private set
+
+    /** Everything it covers, stroke and anchor included — to skip it when outside the repaint clip. */
+    var bounds = Rectangle()
+        private set
 
     init {
+        route(m)
+    }
+
+    fun route(m: Metrics) {
         val a = from.rect
         val b = to.rect
-        val sx = a.maxX.toFloat()
-        var sy = a.centerY.toFloat()
+        val sx: Float
+        val sy: Float
         val ex: Float
-        var ey = b.centerY.toFloat()
+        val ey: Float
         val c1x: Float
+        val c1y: Float
         val c2x: Float
-        var c1y = sy
-        var c2y = ey
-        if (b.x > a.maxX) {
-            ex = b.x.toFloat()
-            val half = (ex - sx) / 2
-            c1x = sx + half
-            c2x = ex - half
-        } else {
-            ex = b.maxX.toFloat()
-            val reach = m.columnGap * 0.8f
-            c1x = sx + reach
-            c2x = ex + reach
-            if (from === to) {
-                sy = a.y + a.height * 0.3f
-                ey = a.y + a.height * 0.7f
-                c1y = sy - a.height * 0.4f
-                c2y = ey + a.height * 0.4f
+        val c2y: Float
+        when {
+            b.x > a.maxX || b.maxX < a.x -> {
+                val right = b.x > a.maxX
+                sx = (if (right) a.maxX else a.x.toDouble()).toFloat()
+                ex = (if (right) b.x.toDouble() else b.maxX).toFloat()
+                sy = a.centerY.toFloat()
+                ey = b.centerY.toFloat()
+                val half = (ex - sx) / 2
+                c1x = sx + half
+                c1y = sy
+                c2x = ex - half
+                c2y = ey
+            }
+            b.y > a.maxY || b.maxY < a.y -> {
+                val down = b.y > a.maxY
+                sx = a.centerX.toFloat()
+                ex = b.centerX.toFloat()
+                sy = (if (down) a.maxY else a.y.toDouble()).toFloat()
+                ey = (if (down) b.y.toDouble() else b.maxY).toFloat()
+                val half = (ey - sy) / 2
+                c1x = sx
+                c1y = sy + half
+                c2x = ex
+                c2y = ey - half
+            }
+            else -> {
+                val reach = m.columnGap * 0.8f
+                sx = a.maxX.toFloat()
+                ex = b.maxX.toFloat()
+                if (from === to) {
+                    sy = a.y + a.height * 0.3f
+                    ey = a.y + a.height * 0.7f
+                    c1y = sy - a.height * 0.4f
+                    c2y = ey + a.height * 0.4f
+                } else {
+                    sy = a.centerY.toFloat()
+                    ey = b.centerY.toFloat()
+                    c1y = sy
+                    c2y = ey
+                }
+                c1x = max(sx, ex) + reach
+                c2x = c1x
             }
         }
+        curve.reset()
         curve.moveTo(sx, sy)
         curve.curveTo(c1x, c1y, c2x, c2y, ex, ey)
+        startX = sx.roundToInt()
+        startY = sy.roundToInt()
 
         val dx = ex - c2x
         val dy = ey - c2y
@@ -328,35 +463,60 @@ private class Edge(val from: Box, val to: Box, m: Metrics) {
         val ux = dx / length
         val uy = dy / length
         val size = m.arrow
+        head.reset()
         head.moveTo(ex, ey)
         head.lineTo(ex - ux * size - uy * size * 0.5f, ey - uy * size + ux * size * 0.5f)
         head.lineTo(ex - ux * size + uy * size * 0.5f, ey - uy * size - ux * size * 0.5f)
         head.closePath()
 
-        headColor = CardStyle.palette(to.face.kind).start
-        val start = CardStyle.palette(from.face.kind).end
         // A near-zero span (a tight self loop) has no direction for a gradient.
-        paint = if (hypot(ex - sx, ey - sy) >= 1f) GradientPaint(sx, sy, start, ex, ey, headColor) else headColor
+        paint = if (hypot(ex - sx, ey - sy) >= 1f) GradientPaint(sx, sy, startColor, ex, ey, headColor) else headColor
 
-        bounds = curve.bounds.union(head.bounds)
-        bounds.grow(m.edgeMargin, m.edgeMargin)
+        bounds = curve.bounds.union(head.bounds).apply { grow(m.edgeMargin + m.anchor, m.edgeMargin + m.anchor) }
     }
 }
 
 private class Title(val text: String, val x: Int, val baseline: Int)
 
+/** A root card's place key: its section and name — stable across pauses, unlike the card object. */
+private data class RootPlace(val section: Int, val name: String)
+
 private class CanvasLayout(
-    val boxes: List<Box>,
+    /** In paint order: later cards are drawn over — and hit before — earlier ones. */
+    private val boxList: MutableList<Box>,
     val titles: List<Title>,
     val edges: List<Edge>,
     val size: Dimension,
     val metrics: Metrics,
 ) {
+    val boxes: List<Box> get() = boxList
+
     /** Topmost first: objects are laid out after, and painted over, the root cards. */
-    fun hit(point: Point): Box? = boxes.lastOrNull { it.rect.contains(point) }
+    fun hit(point: Point): Box? = boxList.lastOrNull { it.rect.contains(point) }
 
     /** The object's own card when there is one, else a root card showing it. */
-    fun rectOf(identity: ObjectIdentity): Rectangle? = boxes.lastOrNull { it.identity == identity }?.rect
+    fun rectOf(identity: ObjectIdentity): Rectangle? = boxList.lastOrNull { it.identity == identity }?.rect
+
+    /** On top of every other card — the one being dragged must never slide under the rest. */
+    fun raise(box: Box) {
+        if (boxList.remove(box)) boxList += box
+    }
+
+    /** Moves [box] and reroutes its edges; returns the area to repaint — where they were and are now. */
+    fun move(box: Box, x: Int, y: Int): Rectangle {
+        val dirty = Rectangle(box.rect)
+        for (edge in box.edges) dirty.add(edge.bounds)
+        box.moveTo(max(0, x), max(0, y), metrics)
+        dirty.add(box.rect)
+        for (edge in box.edges) {
+            edge.route(metrics)
+            dirty.add(edge.bounds)
+        }
+        dirty.grow(metrics.cardMargin, metrics.cardMargin)
+        size.width = max(size.width, box.rect.x + box.rect.width + metrics.columnGap)
+        size.height = max(size.height, box.rect.y + box.rect.height + metrics.pad)
+        return dirty
+    }
 
     companion object {
         /**
@@ -367,8 +527,11 @@ private class CanvasLayout(
          * Each card is as wide as its text, capped (see [Face.width]); the tooltip has what the cap
          * cuts. Columns, though, sit at fixed steps of the maximum width: one card growing or
          * shrinking between steps never shifts the other columns.
+         *
+         * A card the user [moved] goes where it was left, but everything else is placed as if it
+         * hadn't moved: moving one card never rearranges the rest.
          */
-        fun of(model: CanvasModel, m: Metrics): CanvasLayout {
+        fun of(model: CanvasModel, m: Metrics, moved: Map<Any, Point>): CanvasLayout {
             val cards = model.sections.flatMap { it.cards }
             val cardFaces = cards.map(::faceOf)
             val objectFaces = model.objects.map(::faceOf)
@@ -378,16 +541,20 @@ private class CanvasLayout(
             val boxes = ArrayList<Box>(cards.size + model.objects.size)
             val titles = ArrayList<Title>()
             val cardBoxes = ArrayList<Box>(cards.size)
+            /** Where each card would be unmoved: what later cards line up with. */
+            val cardHomes = ArrayList<Rectangle>(cards.size)
             var y = m.pad
             var flat = 0
-            for (section in model.sections) {
-                if (section.cards.isEmpty()) continue
+            model.sections.forEachIndexed { sectionIndex, section ->
+                if (section.cards.isEmpty()) return@forEachIndexed
                 titles += Title(section.title, m.pad, y + m.titleMetrics.ascent)
                 y += m.titleMetrics.height + m.gap / 2
                 for (card in section.cards) {
                     val face = cardFaces[flat++]
-                    val rect = Rectangle(columnX[0], y, face.width(m), m.cardHeight)
-                    val box = Box(rect, face.fitted(rect.width, m), card.identity ?: card, card.identity, tooltipOf(card), m)
+                    val home = Rectangle(columnX[0], y, face.width(m), m.cardHeight)
+                    val placeKey = RootPlace(sectionIndex, card.name)
+                    val box = Box(placed(home, moved[placeKey]), face.fitted(home.width, m), card.identity ?: card, placeKey, card.identity, tooltipOf(card), m)
+                    cardHomes += home
                     cardBoxes += box
                     boxes += box
                     y += m.cardHeight + m.gap
@@ -397,26 +564,37 @@ private class CanvasLayout(
 
             val cursor = IntArray(columns) { m.pad }
             val objectBoxes = ArrayList<Box>(model.objects.size)
+            val objectHomes = ArrayList<Rectangle>(model.objects.size)
             model.objects.forEachIndexed { index, obj ->
-                val from = if (obj.fromCard >= 0) cardBoxes[obj.fromCard].rect else objectBoxes[obj.fromObject].rect
+                val from = if (obj.fromCard >= 0) cardHomes[obj.fromCard] else objectHomes[obj.fromObject]
                 val top = max(cursor[obj.column], from.y + from.height / 2 - m.cardHeight / 2)
                 val face = objectFaces[index]
-                val rect = Rectangle(columnX[obj.column], top, face.width(m), m.cardHeight)
+                val home = Rectangle(columnX[obj.column], top, face.width(m), m.cardHeight)
                 cursor[obj.column] = top + m.cardHeight + m.gap
-                val box = Box(rect, face.fitted(rect.width, m), obj.identity, obj.identity, tooltipOf(obj), m)
+                val box = Box(placed(home, moved[obj.identity]), face.fitted(home.width, m), obj.identity, obj.identity, obj.identity, tooltipOf(obj), m)
+                objectHomes += home
                 objectBoxes += box
                 boxes += box
             }
 
             val edges = ArrayList<Edge>()
-            cards.forEachIndexed { index, card -> if (card.target >= 0) edges += Edge(cardBoxes[index], objectBoxes[card.target], m) }
-            model.objects.forEachIndexed { index, obj -> for (target in obj.targets) edges += Edge(objectBoxes[index], objectBoxes[target], m) }
+            fun connect(from: Box, to: Box) {
+                val edge = Edge(from, to, m)
+                edges += edge
+                from.edges += edge
+                if (to !== from) to.edges += edge
+            }
+            cards.forEachIndexed { index, card -> if (card.target >= 0) connect(cardBoxes[index], objectBoxes[card.target]) }
+            model.objects.forEachIndexed { index, obj -> for (target in obj.targets) connect(objectBoxes[index], objectBoxes[target]) }
 
             // Room on the right for edges looping back from the last column.
             val width = (boxes.maxOfOrNull { it.rect.x + it.rect.width } ?: 0) + m.columnGap
             val height = max(y, (boxes.maxOfOrNull { it.rect.y + it.rect.height } ?: 0) + m.pad)
             return CanvasLayout(boxes, titles, edges, Dimension(width, height), m)
         }
+
+        private fun placed(home: Rectangle, at: Point?): Rectangle =
+            if (at == null) home else Rectangle(at.x, at.y, home.width, home.height)
     }
 }
 
@@ -470,3 +648,5 @@ private fun ellipsize(text: String, width: Int, metrics: FontMetrics): String {
 }
 
 private const val ELLIPSIS = "…"
+
+private const val REMEMBERED_SCENES = 32

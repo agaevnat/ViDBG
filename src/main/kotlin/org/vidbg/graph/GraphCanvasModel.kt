@@ -4,10 +4,14 @@ import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueKind
 import org.vidbg.snapshot.Change
 
-/** What the canvas draws for one scene: root cards by section, then the objects they reach. */
-class CanvasModel(val sections: List<CanvasSection>, val objects: List<CanvasObject>) {
+/**
+ * What the canvas draws for one scene: root cards by section, then the objects they reach.
+ * [sceneKey]: equal for the same thread in the same function across pauses (see
+ * [org.vidbg.scene.Scene.key]) — what cards the user moved are remembered under; null when unknown.
+ */
+class CanvasModel(val sections: List<CanvasSection>, val objects: List<CanvasObject>, val sceneKey: Any?) {
     companion object {
-        val EMPTY = CanvasModel(emptyList(), emptyList())
+        val EMPTY = CanvasModel(emptyList(), emptyList(), sceneKey = null)
     }
 }
 
@@ -50,7 +54,7 @@ private val EMPTY_TARGETS = IntArray(0)
  * breadth first from the roots in order, so the same structure gets the same numbering, columns
  * and order pause after pause: the layout doesn't jump between steps.
  */
-internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int): CanvasModel {
+internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, sceneKey: Any?): CanvasModel {
     val indexOf = HashMap<ObjectIdentity, Int>()
     val objects = ArrayList<CanvasObject>()
     val nodesOf = ArrayList<GraphNode>()
@@ -94,5 +98,5 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int): Can
         }
         if (targets.isNotEmpty()) parent.targets = targets.toIntArray()
     }
-    return CanvasModel(canvasSections, objects)
+    return CanvasModel(canvasSections, objects, sceneKey)
 }

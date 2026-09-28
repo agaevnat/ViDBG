@@ -172,7 +172,7 @@ class ViDbgState(private val project: Project) {
             enqueueScan { done ->
                 graph.scan(pauseNo, sections.flatMap { it.roots }, enricher) {
                     // Canvas first: show() fires on rows, and must find the canvas already there.
-                    pause.canvas[index] = graph.canvas(sections, pauseNo)
+                    pause.canvas[index] = graph.canvas(sections, pauseNo, scene.key)
                     pause.rows[index] = graph.rows(sections, pauseNo)
                     show(request, pause, index)
                     done()
