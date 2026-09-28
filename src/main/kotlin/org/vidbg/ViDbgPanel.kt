@@ -48,11 +48,11 @@ class ViDbgPanel : JPanel(BorderLayout()) {
 
     fun renderVariables(variables: List<VariableSnapshot>) {
         variablesModel.clear()
-        for (v in variables) {
-            val scopePrefix = v.scope?.let { "[$it] " }.orEmpty()
-            val typePrefix = v.type?.let { "$it " }.orEmpty()
-            val identitySuffix = v.identity?.let { " [#${it.id}]" }.orEmpty()
-            variablesModel.addElement("$scopePrefix$typePrefix${v.name} = ${v.value}$identitySuffix")
+        for ((name1, type, value, _, scope, identity) in variables) {
+            val scopePrefix = scope?.let { "[$it] " }.orEmpty()
+            val typePrefix = type?.let { "$it " }.orEmpty()
+            val identitySuffix = identity?.let { " [#${it.id}]" }.orEmpty()
+            variablesModel.addElement("$scopePrefix$typePrefix$name1 = $value$identitySuffix")
         }
     }
 }
