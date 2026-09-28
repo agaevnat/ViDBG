@@ -3,6 +3,7 @@ package org.vidbg.enrich
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
 import com.intellij.xdebugger.XDebugProcess
+import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
 
@@ -29,6 +30,16 @@ interface ValueEnricher {
     fun globalsOf(project: Project, frame: XStackFrame, onDone: (List<Pair<String, XValue>>) -> Unit) {
         onDone(emptyList())
     }
+
+    /**
+     * Bypass for [XExecutionStack.getTopFrame]/getTopFrameAsync when the platform's own
+     * accessor never resolves (confirmed for the JVM debugger — see [org.vidbg.scene.collectScenes]).
+     * Null means "can't resolve this stack" — its scene is simply dropped, not shown broken.
+     */
+    fun resolveTopFrame(process: XDebugProcess, stack: XExecutionStack): XStackFrame? = null
+
+    /** False to exclude a thread's scene entirely (e.g. runtime housekeeping threads with no interesting state). */
+    fun isRelevantThread(displayName: String): Boolean = true
 
     companion object {
         val EP_NAME: ExtensionPointName<ValueEnricher> =

@@ -1,7 +1,10 @@
 package org.vidbg.enrich.jvm
 
 import com.intellij.debugger.engine.JavaDebugProcess
+import com.intellij.debugger.engine.JavaExecutionStack
+import com.intellij.debugger.engine.JavaStackFrame
 import com.intellij.debugger.engine.JavaValue
+import com.intellij.debugger.ui.impl.watch.StackFrameDescriptorImpl
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiClass
@@ -11,15 +14,26 @@ import com.intellij.psi.PsiModifier
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
+import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
 import com.sun.jdi.ObjectReference
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueEnricher
 
+/** JVM housekeeping threads with no interpretable Java frame of interest — never worth a scene. */
+private val JVM_HOUSEKEEPING_THREADS = setOf(
+    "Attach Listener", "Common-Cleaner", "Finalizer", "Reference Handler",
+    "Signal Dispatcher", "Notification Thread",
+    "IntelliJ Debugger Helper Thread", "IntelliJ Debugger Overhead Detector Coarse Timer",
+)
+
 class JvmValueEnricher : ValueEnricher {
     override fun isApplicable(process: XDebugProcess): Boolean =
         process is JavaDebugProcess
+
+    override fun isRelevantThread(displayName: String): Boolean =
+        displayName.substringBefore('@').trim('"') !in JVM_HOUSEKEEPING_THREADS
 
     override fun identityOf(value: XValue): ObjectIdentity? {
         val jdiValue = (value as? JavaValue)?.descriptor?.value as? ObjectReference ?: return null
@@ -28,6 +42,24 @@ class JvmValueEnricher : ValueEnricher {
 
     override fun typeOf(value: XValue): String? =
         (value as? JavaValue)?.descriptor?.type?.name()
+
+    override fun resolveTopFrame(process: XDebugProcess, stack: XExecutionStack): XStackFrame? {
+        val javaProcess = process as? JavaDebugProcess ?: return null
+        val javaStack = stack as? JavaExecutionStack ?: return null
+        val debugProcess = javaProcess.debuggerSession.process
+
+        return try {
+            val frameProxy = javaStack.threadProxy.frame(0) ?: return null
+            val descriptor = StackFrameDescriptorImpl(frameProxy)
+            // createStackFrames is only non-null for languages needing multiple logical frames
+            // per physical one (e.g. Kotlin coroutines); for a plain Java frame it's null by
+            // design, and the platform's own JavaExecutionStack falls back exactly like this.
+            debugProcess.positionManager.createStackFrames(descriptor)?.firstOrNull()
+                ?: JavaStackFrame(descriptor, false)
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     override fun globalsOf(project: Project, frame: XStackFrame, onDone: (List<Pair<String, XValue>>) -> Unit) {
         val position = frame.sourcePosition
