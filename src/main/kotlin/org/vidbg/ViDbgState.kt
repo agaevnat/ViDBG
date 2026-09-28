@@ -10,6 +10,7 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.FormattedEntry
+import org.vidbg.enrich.ThreadLocks
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.graph.CanvasModel
 import org.vidbg.graph.RootSection
@@ -204,6 +205,7 @@ class ViDbgState(private val project: Project) {
     }
 
     private fun load(request: Int, pause: PauseCache, ref: FrameRef, frame: SceneFrame, source: PauseSource) {
+        findLocks(source, pause, ref.scene)
         findReferrers(source, pause, ref, frame)
         if (pause.rows.containsKey(ref)) {
             show(request, pause, ref)
@@ -255,6 +257,24 @@ class ViDbgState(private val project: Project) {
         }
     }
 
+    /**
+     * A thread's locks, when not read with its scene (only blocked threads' are, for deadlocks):
+     * one round trip, for a thread actually shown, once per pause. They join its rows on arrival.
+     */
+    private fun findLocks(source: PauseSource, pause: PauseCache, index: Int) {
+        val enricher = source.enricher ?: return
+        val scene = scenes.getOrNull(index) ?: return
+        if (scene.locks != null || !pause.locksRequested.add(index)) return
+
+        enricher.onDebuggerThread(source.process) {
+            val locks = enricher.locksOf(source.process, scene.stack)
+            runOnEdt {
+                pause.locks[index] = locks
+                if (pause === this.pause && selected == index) show(latestRequest, pause, FrameRef(index, selectedFrame))
+            }
+        }
+    }
+
     /** Static values are the same from every thread: one evaluation per file per pause, shared by all its frames. */
     private fun globalsOf(frame: XStackFrame, pause: PauseCache, source: PauseSource, onDone: (List<Resolved>) -> Unit) {
         val enricher = source.enricher
@@ -267,9 +287,12 @@ class ViDbgState(private val project: Project) {
             onDone(it)
             return
         }
-        frame.collectGlobals(enricher.globalDeclarationsOf(project, frame), enricher, source.caches.constants) { globals ->
-            pause.globals[file] = globals
-            onDone(globals)
+        // Finding them asks the VM which classes are loaded: on the debugger's own thread.
+        enricher.onDebuggerThread(source.process) {
+            frame.collectGlobals(enricher.globalDeclarationsOf(project, frame), enricher, source.caches.constants) { globals ->
+                pause.globals[file] = globals
+                onDone(globals)
+            }
         }
     }
 
@@ -296,7 +319,8 @@ class ViDbgState(private val project: Project) {
         if (request != latestRequest) return@runOnEdt
         val rows = pause.rows[ref] ?: return@runOnEdt
         val scene = scenes.getOrNull(ref.scene) ?: return@runOnEdt
-        view = SceneView(scene.headerRows() + pause.referrers[ref].orEmpty() + rows, pause.canvas[ref] ?: CanvasModel.EMPTY)
+        val locks = scene.locks ?: pause.locks[ref.scene] ?: ThreadLocks.NONE
+        view = SceneView(scene.headerRows(locks) + pause.referrers[ref].orEmpty() + rows, pause.canvas[ref] ?: CanvasModel.EMPTY)
         onViewChanged?.invoke(view)
     }
 
@@ -305,7 +329,7 @@ class ViDbgState(private val project: Project) {
      * carrying the lock this thread is blocked on — selecting it highlights that lock's rows.
      * Both are the thread's, so shown whichever of its frames is.
      */
-    private fun Scene.headerRows(): List<VariableSnapshot> {
+    private fun Scene.headerRows(locks: ThreadLocks): List<VariableSnapshot> {
         val lockRows = (locks.owned + listOfNotNull(locks.blockedOn, locks.waitingOn)).asSnapshots("Locks")
         if (deadlock.isEmpty()) return lockRows
         val cycle = (deadlock + deadlock.first()).joinToString(" → ")
@@ -358,6 +382,12 @@ private class PauseCache {
     /** Frames below the top, resolved when first picked. */
     val frames = ConcurrentHashMap<FrameRef, SceneFrame>()
 
+    /** Threads' locks read when shown, by scene. */
+    val locks = ConcurrentHashMap<Int, ThreadLocks>()
+
     /** EDT only. */
     val referrersRequested = HashSet<FrameRef>()
+
+    /** EDT only. */
+    val locksRequested = HashSet<Int>()
 }

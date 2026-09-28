@@ -82,6 +82,10 @@ interface ValueEnricher {
     /**
      * Statics/globals declared in the frame's source file, not just used by it. Only finding them
      * is language-specific; the caller evaluates them through the frame's own evaluator. Optional.
+     *
+     * Must leave out whatever evaluating would make the program run code of its own — on the JVM,
+     * a class not loaded yet: the evaluator would load it, and loading runs its static initializer.
+     * Called on the debugger's thread ([onDebuggerThread]).
      */
     fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> = emptyList()
 
@@ -94,11 +98,11 @@ interface ValueEnricher {
     fun resolveFrame(process: XDebugProcess, stack: XExecutionStack, depth: Int): XStackFrame? = null
 
     /**
-     * How every frame of [stack] is named (like [frameTitleOf]), top first — the call stack to pick
-     * a frame from. Must be cheap: it's read for every thread on every pause. Empty: only the top
-     * frame is offered. Called on the debugger's thread.
+     * How the top [max] frames of [stack] are named (like [frameTitleOf]), top first — the call
+     * stack to pick a frame from. Must be cheap: it's read for every thread on every pause. Empty:
+     * only the top frame is offered. Called on the debugger's thread.
      */
-    fun frameTitlesOf(stack: XExecutionStack): List<String> = emptyList()
+    fun frameTitlesOf(stack: XExecutionStack, max: Int): List<String> = emptyList()
 
     /**
      * Runs [action] where frames, values and threads of [process] may be touched. Most debuggers
@@ -128,6 +132,13 @@ interface ValueEnricher {
 
     /** Monitors this thread owns, is blocked on or waits on. Optional — most debuggers won't have this concept. */
     fun locksOf(process: XDebugProcess, stack: XExecutionStack): ThreadLocks = ThreadLocks.NONE
+
+    /**
+     * The thread is blocked acquiring a lock — the only kind of thread a deadlock is made of. Asked
+     * of every thread on every pause, so it must be cheap: only these have their [locksOf] read up
+     * front, to find deadlocks; any other thread's are read when it's shown.
+     */
+    fun isBlockedOnLock(stack: XExecutionStack): Boolean = false
 
     /**
      * Objects anywhere in the heap holding a live reference to [frame]'s `this` — the reverse of

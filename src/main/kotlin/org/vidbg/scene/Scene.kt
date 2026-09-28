@@ -18,7 +18,11 @@ data class Scene(
     val stack: XExecutionStack,
     val top: SceneFrame,
     val frames: List<String>,
-    val locks: ThreadLocks = ThreadLocks.NONE,
+    /**
+     * Read up front only for a thread blocked on a lock ([ValueEnricher.isBlockedOnLock]) — all a
+     * deadlock is made of; null for any other, whose locks are read when it's shown.
+     */
+    val locks: ThreadLocks? = null,
     /**
      * The deadlock this thread is part of, as thread names starting with its own: each is blocked
      * on a lock the next one holds, and the last on one the first holds. Empty when there's none.

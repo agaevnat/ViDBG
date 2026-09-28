@@ -16,6 +16,7 @@ import com.intellij.psi.PsiJavaFile
 import com.intellij.psi.PsiManager
 import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiPrimitiveType
+import com.intellij.psi.util.ClassUtil
 import com.intellij.psi.util.CachedValueProvider
 import com.intellij.psi.util.CachedValuesManager
 import com.intellij.psi.util.PsiTreeUtil
@@ -138,11 +139,15 @@ class JvmValueEnricher : ValueEnricher {
         (frame as? JavaStackFrame)?.stackFrameProxy?.location()?.let(::titleOf)
     }
 
-    // Locations come with the stack in the same JDWP reply, so naming every frame is only formatting.
-    override fun frameTitlesOf(stack: XExecutionStack): List<String> = jdiOr(emptyList()) {
+    // Locations come with the stack in the same JDWP reply, so naming frames is only formatting.
+    override fun frameTitlesOf(stack: XExecutionStack, max: Int): List<String> = jdiOr(emptyList()) {
         val frames = (stack as? JavaExecutionStack)?.threadProxy?.frames() ?: return@jdiOr emptyList()
-        frames.map { frame -> jdiOr("?") { titleOf(frame.location()) } }
+        frames.take(max).map { frame -> jdiOr("?") { titleOf(frame.location()) } }
     }
+
+    // The proxy's status is JDI's, cached for the suspension — no round trip.
+    override fun isBlockedOnLock(stack: XExecutionStack): Boolean =
+        (stack as? JavaExecutionStack)?.threadProxy?.status() == ThreadReference.THREAD_STATUS_MONITOR
 
     override fun onDebuggerThread(process: XDebugProcess, action: () -> Unit) {
         val debugProcess = (process as? JavaDebugProcess)?.debuggerSession?.process ?: return action()
@@ -211,9 +216,10 @@ class JvmValueEnricher : ValueEnricher {
     override fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> {
         val position = frame.sourcePosition ?: return emptyList()
 
-        // PSI access needs a read action; sessionPaused (our caller's caller) runs on the
-        // debugger's own command thread, not the EDT, so nothing here can assume otherwise.
-        return ReadAction.computeBlocking<List<GlobalDeclaration>, RuntimeException> {
+        // Each declaration with the JVM name of a class to check is loaded first — null for the
+        // frame's own class: running in it, it's loaded by definition.
+        // PSI access needs a read action; this runs on the debugger's own thread, not the EDT.
+        val candidates = ReadAction.computeBlocking<List<Pair<GlobalDeclaration, String?>>, RuntimeException> {
             val psiFile = PsiManager.getInstance(project).findFile(position.file) as? PsiJavaFile
                 ?: return@computeBlocking emptyList()
             // Java's implicit-class syntax (JEP 445/477) has no name the evaluator can resolve
@@ -236,14 +242,26 @@ class JvmValueEnricher : ValueEnricher {
                         displayName = "${statics.psiClass.name}.${field.name}",
                         key = "${statics.qualifiedName ?: statics.psiClass.name}.${field.name}",
                         isConstant = field.isConstant,
-                    )
+                    ) to statics.jvmName.takeUnless { isCurrent }
                 }
             }
+        }
+
+        // A class not loaded yet is left out: evaluating its field would make the evaluator load
+        // it — Class.forName(name, initialize = true) in the program, running its static
+        // initializer: the program's own code, run just because the panel was looked at. Asked
+        // outside the read action: it's a JDWP round trip, once per class.
+        val vm = (frame as? JavaStackFrame)?.stackFrameProxy?.virtualMachine
+        val loaded = HashMap<String, Boolean>()
+        return candidates.mapNotNull { (declaration, owner) ->
+            val isLoaded = owner == null || vm != null && loaded.getOrPut(owner) { jdiOr(false) { vm.classesByName(owner).isNotEmpty() } }
+            declaration.takeIf { isLoaded }
         }
     }
 }
 
-private class ClassStatics(val psiClass: PsiClass, val qualifiedName: String?, val fields: List<StaticField>)
+/** [jvmName]: the name the VM knows the class by (`Main$Node`), unlike the source's `Main.Node`. */
+private class ClassStatics(val psiClass: PsiClass, val qualifiedName: String?, val jvmName: String?, val fields: List<StaticField>)
 private class StaticField(val name: String, val isConstant: Boolean)
 
 /**
@@ -255,6 +273,7 @@ private fun staticsOf(file: PsiJavaFile): List<ClassStatics> = CachedValuesManag
         ClassStatics(
             psiClass,
             psiClass.qualifiedName,
+            ClassUtil.getJVMClassName(psiClass),
             psiClass.fields
                 .filter { it.hasModifierProperty(PsiModifier.STATIC) }
                 .map { StaticField(it.name, it.isSessionConstant()) },

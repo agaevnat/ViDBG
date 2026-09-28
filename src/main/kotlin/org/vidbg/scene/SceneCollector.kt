@@ -40,6 +40,9 @@ fun XDebugSession.collectScenes(process: XDebugProcess, enricher: ValueEnricher?
     })
 }
 
+/** Frames offered per thread, top first. */
+private const val MAX_FRAMES = 500
+
 private fun resolveScenes(
     process: XDebugProcess,
     stacks: List<XExecutionStack>,
@@ -48,8 +51,11 @@ private fun resolveScenes(
 ): List<Scene> {
     val scenes = stacks.mapNotNull { stack ->
         enricher.sceneFrame(process, stack, depth = 0)?.let { top ->
-            val frames = enricher.frameTitlesOf(stack).ifEmpty { listOf(top.title) }
-            Scene(stack.displayName, stack === active, stack, top, frames, enricher.locksOf(process, stack))
+            // Capped: a runaway recursion is thousands of frames, on every pause, in one combo box.
+            val frames = enricher.frameTitlesOf(stack, MAX_FRAMES).ifEmpty { listOf(top.title) }
+            // Every other thread's locks cost a round trip each: read only once it's shown.
+            val locks = if (enricher.isBlockedOnLock(stack)) enricher.locksOf(process, stack) else null
+            Scene(stack.displayName, stack === active, stack, top, frames, locks)
         }
     }
     val deadlocks = findDeadlocks(scenes)

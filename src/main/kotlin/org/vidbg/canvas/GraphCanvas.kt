@@ -4,6 +4,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.GraphicsUtil
 import com.intellij.util.ui.JBUI
+import com.intellij.xml.util.XmlStringUtil
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.graph.CanvasModel
 import org.vidbg.snapshot.Change
@@ -244,11 +245,17 @@ class GraphCanvas : JComponent() {
         return Dimension(((layout.size.width + room) * zoom).roundToInt(), ((layout.size.height + room) * zoom).roundToInt())
     }
 
+    /**
+     * Escaped and wrapped in HTML here: tooltips render text starting with `<html>` as HTML, and
+     * these start with names the debugged program chose — in bytecode a field, local or class may
+     * well be called `<html><img src=…>`. Escaped, it's only ever shown as text.
+     */
     override fun getToolTipText(event: MouseEvent): String? {
         if (drag?.moving == true) return null
         val at = toLayout(event.point)
         val box = layout.hit(at) ?: return null
-        return box.rowAt(at, layout.metrics)?.tooltip ?: box.tooltip
+        val text = box.rowAt(at, layout.metrics)?.tooltip ?: box.tooltip
+        return XmlStringUtil.wrapInHtml(XmlStringUtil.escapeString(text))
     }
 
     private fun toggle(box: Box) {

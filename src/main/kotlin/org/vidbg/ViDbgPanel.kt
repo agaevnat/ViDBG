@@ -35,6 +35,10 @@ class ViDbgPanel : JPanel(BorderLayout()) {
     private var syncingSelection = false
 
     init {
+        // Thread and frame names come from the debugged program; a JLabel-based renderer would
+        // render one starting with `<html>` as HTML. These draw text as text, like the inspector.
+        sceneCombo.renderer = PlainTextRenderer()
+        frameCombo.renderer = PlainTextRenderer()
         sceneCombo.addActionListener {
             if (!applyingSceneUpdate && sceneCombo.selectedIndex >= 0) {
                 onSceneSelected?.invoke(sceneCombo.selectedIndex)
@@ -118,6 +122,12 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         variablesModel.clear()
         variablesModel.addAll(view.rows)
         canvas.setModel(view.canvas)
+    }
+
+    private class PlainTextRenderer : ColoredListCellRenderer<String>() {
+        override fun customizeCellRenderer(list: JList<out String>, value: String?, index: Int, selected: Boolean, hasFocus: Boolean) {
+            append(value.orEmpty())
+        }
     }
 
     /**
