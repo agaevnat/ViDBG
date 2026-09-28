@@ -6,6 +6,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.ThreadingAssertions
+import com.intellij.xdebugger.XDebugProcess
+import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.ValueEnricher
@@ -13,6 +15,7 @@ import org.vidbg.graph.RootSection
 import org.vidbg.graph.rows
 import org.vidbg.graph.scan
 import org.vidbg.scene.Scene
+import org.vidbg.scene.collectScenes
 import org.vidbg.snapshot.Join
 import org.vidbg.snapshot.Resolved
 import org.vidbg.snapshot.VariableSnapshot
@@ -25,6 +28,10 @@ import java.util.concurrent.TimeUnit
 /**
  * Every field here is touched on the EDT only. Debugger callbacks arrive on arbitrary threads,
  * so each entry point hops to the EDT first; async results hop back before touching anything.
+ *
+ * Nothing is read from the debugger while the panel isn't showing: a pause is only noted, and
+ * read once the panel shows while it lasts. Change markers then compare with the last pause that
+ * was actually read — "since you last looked".
  */
 @Service(Service.Level.PROJECT)
 class ViDbgState(private val project: Project) {
@@ -44,10 +51,20 @@ class ViDbgState(private val project: Project) {
 
     private var scenes: List<Scene> = emptyList()
     private var variables: List<VariableSnapshot> = emptyList()
-    private var enricher: ValueEnricher? = null
-    private var caches = SessionCaches()
+    private var source: PauseSource? = null
     private var pause = PauseCache()
     private var selected = 0
+
+    private var visible = false
+
+    /** A pause not read yet: nobody was looking when it came. */
+    private var pending: PauseSource? = null
+
+    /** The pause that was read was invalidated (renderer settings) while nobody was looking. */
+    private var stale = false
+
+    /** Bumped by every pause and resume; scenes collected for an older one are dropped. */
+    private var generation = 0
 
     /** Bumped by every selection; an async result carrying an older value is stale and dropped. */
     private var latestRequest = 0
@@ -60,28 +77,68 @@ class ViDbgState(private val project: Project) {
      */
     private var scanTail: CompletableFuture<Unit> = CompletableFuture.completedFuture(Unit)
 
-    fun publishScenes(scenes: List<Scene>, enricher: ValueEnricher?, caches: SessionCaches) = runOnEdt {
+    fun onPaused(session: XDebugSession, process: XDebugProcess, enricher: ValueEnricher?, caches: SessionCaches) = runOnEdt {
+        generation++
+        stale = false
+        pending = PauseSource(session, process, enricher, caches)
+        if (visible) readPending()
+    }
+
+    /** Resumed or stopped: whatever was pending or loaded belongs to a pause that's gone. */
+    fun onResumed() = runOnEdt {
+        generation++
+        pending = null
+        source = null
+        stale = false
+    }
+
+    /** Presentation settings changed mid-pause (renderers, HotSwap): same scenes, everything re-read. */
+    fun onSettingsChanged() = runOnEdt {
+        if (source == null) return@runOnEdt
+        if (visible) refresh() else stale = true
+    }
+
+    fun setVisible(visible: Boolean) = runOnEdt {
+        this.visible = visible
+        if (!visible) return@runOnEdt
+        if (pending != null) {
+            readPending()
+        } else if (stale) {
+            stale = false
+            refresh()
+        }
+    }
+
+    private fun readPending() {
+        val source = pending ?: return
+        pending = null
+        val generation = generation
+        source.session.collectScenes(source.process, source.enricher) { scenes ->
+            runOnEdt { if (generation == this.generation) publishScenes(scenes, source) }
+        }
+    }
+
+    private fun publishScenes(scenes: List<Scene>, source: PauseSource) {
         this.scenes = scenes
-        this.enricher = enricher
-        this.caches = caches
+        this.source = source
         startPause()
         selectScene(scenes.indexOfFirst { it.isCurrent }.coerceAtLeast(0))
     }
 
-    /** Presentation settings changed mid-pause (renderers, HotSwap): same scenes, everything re-read. */
-    fun refresh() = runOnEdt {
+    private fun refresh() {
         startPause()
         selectScene(selected)
     }
 
     private fun startPause() {
-        caches.graph.newPause()
+        source?.caches?.graph?.newPause()
         pause = PauseCache()
         scanTail = CompletableFuture.completedFuture(Unit)
     }
 
     fun selectScene(index: Int) {
         ThreadingAssertions.assertEventDispatchThread()
+        val source = source ?: return
         if (index !in scenes.indices) return
         selected = index
         onScenesChanged?.invoke(scenes, selected)
@@ -90,17 +147,16 @@ class ViDbgState(private val project: Project) {
         // Captured rather than re-read: results arriving after the next pause land in their own
         // pause's (by then unused) cache and graph pause instead of polluting the current ones.
         val pause = pause
-        pause.rows[index]?.let { cached ->
-            show(request, cached)
+        findReferrers(source, pause, index)
+        if (pause.rows.containsKey(index)) {
+            show(request, pause, index)
             return
         }
-        val enricher = enricher
-        val caches = caches
-        val graph = caches.graph
+        val enricher = source.enricher
+        val graph = source.caches.graph
         val pauseNo = graph.pause
 
         val scene = scenes[index]
-        val extras = scene.locks.asSnapshots("Locks") + scene.referrers.asSnapshots("Referrers of this")
         val join = Join<List<Resolved>>(2) { (frameChildren, globals) ->
             // Line expressions go last: they mostly re-reach objects the variables already show,
             // so the graph hangs under the real variable and these become back-references.
@@ -113,25 +169,38 @@ class ViDbgState(private val project: Project) {
             )
             enqueueScan { done ->
                 graph.scan(pauseNo, sections.flatMap { it.roots }, enricher) {
-                    val rows = extras + graph.rows(sections, pauseNo)
-                    pause.rows[index] = rows
-                    show(request, rows)
+                    pause.rows[index] = graph.rows(sections, pauseNo)
+                    show(request, pause, index)
                     done()
                 }
             }
         }
         scene.topFrame.collectVariables(enricher) { join.put(0, it) }
-        globalsOf(scene.topFrame, pause, enricher, caches) { join.put(1, it) }
+        globalsOf(scene.topFrame, pause, source) { join.put(1, it) }
+    }
+
+    /**
+     * A full heap walk (see [ValueEnricher.referrersOf]), so only for a scene actually shown, once
+     * per pause. Queued behind the scene's own reads; the answer joins its rows whenever it arrives.
+     */
+    private fun findReferrers(source: PauseSource, pause: PauseCache, index: Int) {
+        val enricher = source.enricher ?: return
+        val scene = scenes.getOrNull(index) ?: return
+        if (!pause.referrersRequested.add(index)) return
+
+        enricher.referrersOf(source.process, scene.topFrame, MAX_REFERRERS) { found ->
+            pause.referrers[index] = when {
+                found == null -> listOf(note("unavailable: no `this` here, or the debugger can't tell"))
+                found.isEmpty() -> listOf(note("none found"))
+                else -> found.asSnapshots(REFERRERS_SCOPE)
+            }
+            runOnEdt { if (pause === this.pause && selected == index) show(latestRequest, pause, index) }
+        }
     }
 
     /** Static values are the same from every thread: one evaluation per file per pause, shared by all its scenes. */
-    private fun globalsOf(
-        frame: XStackFrame,
-        pause: PauseCache,
-        enricher: ValueEnricher?,
-        caches: SessionCaches,
-        onDone: (List<Resolved>) -> Unit,
-    ) {
+    private fun globalsOf(frame: XStackFrame, pause: PauseCache, source: PauseSource, onDone: (List<Resolved>) -> Unit) {
+        val enricher = source.enricher
         val file = frame.sourcePosition?.file
         if (enricher == null || file == null) {
             onDone(emptyList())
@@ -141,7 +210,7 @@ class ViDbgState(private val project: Project) {
             onDone(it)
             return
         }
-        frame.collectGlobals(enricher.globalDeclarationsOf(project, frame), enricher, caches.constants) { globals ->
+        frame.collectGlobals(enricher.globalDeclarationsOf(project, frame), enricher, source.caches.constants) { globals ->
             pause.globals[file] = globals
             onDone(globals)
         }
@@ -166,14 +235,19 @@ class ViDbgState(private val project: Project) {
     }
 
     /** Only the latest selection reaches the panel — rapid switching or a new pause supersedes it. */
-    private fun show(request: Int, list: List<VariableSnapshot>) = runOnEdt {
+    private fun show(request: Int, pause: PauseCache, index: Int) = runOnEdt {
         if (request != latestRequest) return@runOnEdt
+        val rows = pause.rows[index] ?: return@runOnEdt
+        val scene = scenes.getOrNull(index) ?: return@runOnEdt
+        val list = scene.locks.asSnapshots("Locks") + pause.referrers[index].orEmpty() + rows
         variables = list
         onVariablesChanged?.invoke(list)
     }
 
     private fun List<FormattedEntry>.asSnapshots(scope: String): List<VariableSnapshot> =
         map { entry -> VariableSnapshot(entry.name, entry.type, entry.value, scope, entry.identity) }
+
+    private fun note(text: String) = VariableSnapshot(text, type = null, value = "", scope = REFERRERS_SCOPE, identity = null)
 
     private fun runOnEdt(action: () -> Unit) {
         val application = ApplicationManager.getApplication()
@@ -182,6 +256,16 @@ class ViDbgState(private val project: Project) {
 }
 
 private const val SCAN_TIMEOUT_SECONDS = 10L
+private const val MAX_REFERRERS = 5
+private const val REFERRERS_SCOPE = "Referrers of this"
+
+/** Where a pause came from — enough to read it later, while it lasts. */
+private class PauseSource(
+    val session: XDebugSession,
+    val process: XDebugProcess,
+    val enricher: ValueEnricher?,
+    val caches: SessionCaches,
+)
 
 /** Diff scope of the globals declared in [file] — the same set whichever of its scenes shows them. */
 private data class GlobalsScope(val file: VirtualFile)
@@ -190,4 +274,8 @@ private data class GlobalsScope(val file: VirtualFile)
 private class PauseCache {
     val rows = ConcurrentHashMap<Int, List<VariableSnapshot>>()
     val globals = ConcurrentHashMap<VirtualFile, List<Resolved>>()
+    val referrers = ConcurrentHashMap<Int, List<VariableSnapshot>>()
+
+    /** EDT only. */
+    val referrersRequested = HashSet<Int>()
 }

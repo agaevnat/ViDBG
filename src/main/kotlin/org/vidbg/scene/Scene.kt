@@ -14,5 +14,4 @@ data class Scene(
     val topFrame: XStackFrame,
     val key: Any?,
     val locks: List<FormattedEntry> = emptyList(),
-    val referrers: List<FormattedEntry> = emptyList(),
 )

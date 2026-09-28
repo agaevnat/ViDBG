@@ -5,6 +5,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.content.ContentFactory
+import java.awt.event.HierarchyEvent
 
 class ViDbgToolWindowFactory : ToolWindowFactory {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
@@ -13,6 +14,10 @@ class ViDbgToolWindowFactory : ToolWindowFactory {
         state.onScenesChanged = panel::renderScenes
         state.onVariablesChanged = panel::renderVariables
         panel.bindSceneSelection { index -> state.selectScene(index) }
+        // Hidden tool window, other tab, collapsed stripe: nothing is read from the debugger then.
+        panel.addHierarchyListener { event ->
+            if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) state.setVisible(panel.isShowing)
+        }
 
         val content = ContentFactory.getInstance().createContent(panel, "", false)
         toolWindow.contentManager.addContent(content)

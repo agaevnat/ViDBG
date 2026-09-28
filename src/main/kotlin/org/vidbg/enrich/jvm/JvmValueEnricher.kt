@@ -5,6 +5,7 @@ import com.intellij.debugger.engine.JavaExecutionStack
 import com.intellij.debugger.engine.JavaStackFrame
 import com.intellij.debugger.engine.JavaValue
 import com.intellij.debugger.engine.evaluation.EvaluateException
+import com.intellij.debugger.impl.PrioritizedTask
 import com.intellij.debugger.ui.impl.watch.StackFrameDescriptorImpl
 import com.intellij.debugger.ui.impl.watch.WatchItemDescriptor
 import com.intellij.openapi.application.ReadAction
@@ -118,12 +119,25 @@ class JvmValueEnricher : ValueEnricher {
         entries
     }
 
-    override fun referrersOf(frame: XStackFrame, max: Int): List<FormattedEntry> = jdiOr(emptyList()) {
+    override fun referrersOf(process: XDebugProcess, frame: XStackFrame, max: Int, onDone: (List<FormattedEntry>?) -> Unit) {
+        val debugProcess = (process as? JavaDebugProcess)?.debuggerSession?.process
         // The frame's own proxy — no second frame(0) round trip, and any frame of the stack works.
-        val self = (frame as? JavaStackFrame)?.stackFrameProxy?.thisObject() ?: return@jdiOr emptyList()
-        if (!self.virtualMachine().canGetInstanceInfo()) return@jdiOr emptyList()
-        self.referringObjects(max.toLong()).mapIndexed { index, referrer ->
-            FormattedEntry("referrerOfThis[$index]", referrer.referenceType().name(), referrer.toString(), identityOf(referrer))
+        val proxy = (frame as? JavaStackFrame)?.stackFrameProxy
+        if (debugProcess == null || proxy == null) {
+            onDone(null)
+            return
+        }
+        // Frame proxies only work on the debugger's own thread. LOW: whatever the IDE already
+        // queued (its own views, stepping) goes first — once started, the walk blocks them all.
+        // If the VM resumes first the command is dropped, and onDone is simply never called.
+        debugProcess.managerThread.schedule(PrioritizedTask.Priority.LOW) {
+            onDone(jdiOr(null) {
+                val self = proxy.thisObject() ?: return@jdiOr null
+                if (!self.virtualMachine().canGetInstanceInfo()) return@jdiOr null
+                self.referringObjects(max.toLong()).mapIndexed { index, referrer ->
+                    FormattedEntry("referrerOfThis[$index]", referrer.referenceType().name(), referrer.toString(), identityOf(referrer))
+                }
+            })
         }
     }
 

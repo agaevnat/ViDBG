@@ -6,7 +6,6 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugSessionListener
 import com.intellij.xdebugger.XDebuggerManagerListener
 import org.vidbg.enrich.ValueEnricher
-import org.vidbg.scene.collectScenes
 
 class ViDbgSessionManagerListener(private val project: Project) : XDebuggerManagerListener {
     override fun processStarted(debugProcess: XDebugProcess) {
@@ -18,14 +17,20 @@ class ViDbgSessionManagerListener(private val project: Project) : XDebuggerManag
             // Also fires again after Set Value: the platform answers a REFRESH with a fresh
             // positionReached, so an in-pause edit starts a new pause on its own.
             override fun sessionPaused() {
-                session.collectScenes(debugProcess, enricher) { scenes ->
-                    project.service<ViDbgState>().publishScenes(scenes, enricher, caches)
-                }
+                project.service<ViDbgState>().onPaused(session, debugProcess, enricher, caches)
+            }
+
+            override fun sessionResumed() {
+                project.service<ViDbgState>().onResumed()
+            }
+
+            override fun sessionStopped() {
+                project.service<ViDbgState>().onResumed()
             }
 
             // Fired by rebuildViews(): renderer/presentation settings changed, or HotSwap.
             override fun settingsChanged() {
-                project.service<ViDbgState>().refresh()
+                project.service<ViDbgState>().onSettingsChanged()
             }
         })
     }

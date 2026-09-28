@@ -53,9 +53,6 @@ private fun resolveScenes(
             frame,
             enricher.sceneKeyOf(stack, frame),
             enricher.locksOf(process, stack),
-            // A full heap walk per call (see ValueEnricher.referrersOf) — one per pause, for the
-            // thread that actually stopped, not one per scene.
-            if (stack === active) enricher.referrersOf(frame, max = 5) else emptyList(),
         )
     }
 }

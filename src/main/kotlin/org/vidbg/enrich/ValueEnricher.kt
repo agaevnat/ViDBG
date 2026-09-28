@@ -89,15 +89,15 @@ interface ValueEnricher {
     fun locksOf(process: XDebugProcess, stack: XExecutionStack): List<FormattedEntry> = emptyList()
 
     /**
-     * Objects holding a live reference to [frame]'s `this` — the reverse of expanding its own
-     * fields. Works for any frame, not just a thread's top one. Optional — most debuggers won't
-     * have this concept either.
+     * Objects anywhere in the heap holding a live reference to [frame]'s `this` — the reverse of
+     * expanding its own fields. [onDone] gets null when that can't be answered (no `this` in the
+     * frame, or the debugger has no such concept — the default), and may be called on any thread.
      *
      * Cost: on the JVM this is a full walk of the reachable heap (JVMTI FollowReferences). [max]
      * only cuts the walk short once that many referrers are found; a typical object has fewer,
      * so in practice every call walks the whole heap. Callers must limit how often it runs.
      */
-    fun referrersOf(frame: XStackFrame, max: Int): List<FormattedEntry> = emptyList()
+    fun referrersOf(process: XDebugProcess, frame: XStackFrame, max: Int, onDone: (List<FormattedEntry>?) -> Unit) = onDone(null)
 
     companion object {
         val EP_NAME: ExtensionPointName<ValueEnricher> =

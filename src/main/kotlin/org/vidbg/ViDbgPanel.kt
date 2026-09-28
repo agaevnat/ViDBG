@@ -1,6 +1,8 @@
 package org.vidbg
 
 import com.intellij.openapi.ui.ComboBox
+import com.intellij.ui.ColoredListCellRenderer
+import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import org.vidbg.scene.Scene
@@ -9,12 +11,13 @@ import org.vidbg.snapshot.VariableSnapshot
 import java.awt.BorderLayout
 import javax.swing.DefaultComboBoxModel
 import javax.swing.DefaultListModel
+import javax.swing.JList
 import javax.swing.JPanel
 
 class ViDbgPanel : JPanel(BorderLayout()) {
     private val sceneModel = DefaultComboBoxModel<String>()
     private val sceneCombo = ComboBox(sceneModel)
-    private val variablesModel = DefaultListModel<String>()
+    private val variablesModel = DefaultListModel<VariableSnapshot>()
     private val variablesList = JBList(variablesModel)
 
     private var onSceneSelected: ((Int) -> Unit)? = null
@@ -26,6 +29,10 @@ class ViDbgPanel : JPanel(BorderLayout()) {
                 onSceneSelected?.invoke(sceneCombo.selectedIndex)
             }
         }
+        variablesList.cellRenderer = RowRenderer()
+        // Highlighting depends on the selection, but a selection change only repaints the two rows involved.
+        variablesList.addListSelectionListener { variablesList.repaint() }
+
         add(sceneCombo, BorderLayout.NORTH)
         add(JBScrollPane(variablesList), BorderLayout.CENTER)
     }
@@ -49,7 +56,22 @@ class ViDbgPanel : JPanel(BorderLayout()) {
 
     fun renderVariables(variables: List<VariableSnapshot>) {
         variablesModel.clear()
-        for ((name1, type, value, scope, identity, depth, change, backReference) in variables) {
+        variablesModel.addAll(variables)
+    }
+
+    /**
+     * Rows reaching the selected row's object are bold: its fields' back-references and every other
+     * path to it — the referrers within what's shown, at no cost.
+     */
+    private inner class RowRenderer : ColoredListCellRenderer<VariableSnapshot>() {
+        override fun customizeCellRenderer(
+            list: JList<out VariableSnapshot>,
+            row: VariableSnapshot,
+            index: Int,
+            selected: Boolean,
+            hasFocus: Boolean,
+        ) {
+            val (name1, type, value, scope, identity, depth, change, backReference) = row
             val marker = when (change) {
                 Change.ADDED -> "+ "
                 Change.CHANGED -> "~ "
@@ -60,8 +82,18 @@ class ViDbgPanel : JPanel(BorderLayout()) {
             val scopePrefix = scope?.let { "[$it] " }.orEmpty()
             val typePrefix = type?.let { "$it " }.orEmpty()
             val identitySuffix = identity?.let { " [#${it.id}]" }.orEmpty()
-            val body = if (backReference) "$name1 → #${identity?.id}" else "$typePrefix$name1 = $value$identitySuffix"
-            variablesModel.addElement("$marker$indent$scopePrefix$body")
+            val body = when {
+                backReference -> "$name1 → #${identity?.id}"
+                value.isEmpty() -> "$typePrefix$name1$identitySuffix"
+                else -> "$typePrefix$name1 = $value$identitySuffix"
+            }
+            val focus = list.selectedValue?.identity
+            val attributes = when {
+                change == Change.REMOVED -> SimpleTextAttributes.GRAYED_ATTRIBUTES
+                identity != null && identity == focus -> SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES
+                else -> SimpleTextAttributes.REGULAR_ATTRIBUTES
+            }
+            append("$marker$indent$scopePrefix$body", attributes)
         }
     }
 }
