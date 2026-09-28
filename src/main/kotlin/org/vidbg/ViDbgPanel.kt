@@ -49,10 +49,11 @@ class ViDbgPanel : JPanel(BorderLayout()) {
 
     fun renderVariables(variables: List<VariableSnapshot>) {
         variablesModel.clear()
-        for ((name1, type, value, _, scope, identity, depth, change, backReference) in variables) {
+        for ((name1, type, value, scope, identity, depth, change, backReference) in variables) {
             val marker = when (change) {
                 Change.ADDED -> "+ "
                 Change.CHANGED -> "~ "
+                Change.REMOVED -> "− "
                 null -> "   "
             }
             val indent = "    ".repeat(depth)

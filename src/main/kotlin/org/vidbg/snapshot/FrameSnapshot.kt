@@ -14,8 +14,11 @@ import com.intellij.xdebugger.frame.XValueGroup
 import com.intellij.xdebugger.frame.XValueNode
 import com.intellij.xdebugger.frame.XValuePlace
 import com.intellij.xdebugger.frame.presentation.XValuePresentation
+import com.intellij.util.concurrency.AppExecutorUtil
+import com.intellij.xdebugger.impl.ui.XDebuggerUIConstants
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ValueEnricher
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.Icon
 
@@ -125,6 +128,18 @@ private fun XValueContainer.collectScoped(enricher: ValueEnricher?, scope: Strin
     })
 }
 
+/**
+ * How long a value may stay at the platform's "Collecting data…" placeholder before the
+ * placeholder itself is taken — a renderer that never reports back mustn't hold up the frame.
+ */
+private const val PLACEHOLDER_WAIT_MS = 2000L
+
+/**
+ * [XValue.computePresentation] may report several times: renderers that evaluate code (a
+ * collection's size, toString) first report the platform's "Collecting data…" placeholder and
+ * the real text later, with no "final" flag either way. So the placeholder is skipped and the
+ * next report taken; a later one still overwrites it while other values are pending.
+ */
 private fun resolveValues(
     entries: List<Pair<String, XValue>>,
     enricher: ValueEnricher?,
@@ -132,16 +147,33 @@ private fun resolveValues(
     onDone: (List<Resolved>) -> Unit,
 ) {
     val join = Join<Resolved>(entries.size, onDone)
+    val placeholder = XDebuggerUIConstants.getCollectingDataMessage()
 
     entries.forEachIndexed { index, (name, xValue) ->
-        fun put(type: String?, value: String, hasChildren: Boolean) = join.put(
-            index,
-            Resolved(VariableSnapshot(name, type ?: enricher?.typeOf(xValue), value, hasChildren, scope, enricher?.identityOf(xValue)), xValue),
-        )
+        val settled = AtomicBoolean()
+        var fallbackScheduled = false
+
+        fun resolved(type: String?, value: String) =
+            Resolved(VariableSnapshot(name, type ?: enricher?.typeOf(xValue), value, scope, enricher?.identityOf(xValue)), xValue)
+
+        // hasChildren isn't taken: the JVM reports it asynchronously too, and the graph scan
+        // decides what to expand by identity instead.
+        fun put(type: String?, value: String) {
+            if (value.contains(placeholder)) {
+                if (fallbackScheduled) return
+                fallbackScheduled = true
+                AppExecutorUtil.getAppScheduledExecutorService().schedule({
+                    if (settled.compareAndSet(false, true)) join.put(index, resolved(type, value))
+                }, PLACEHOLDER_WAIT_MS, TimeUnit.MILLISECONDS)
+                return
+            }
+            settled.set(true)
+            join.put(index, resolved(type, value))
+        }
 
         xValue.computePresentation(object : XValueNode {
             override fun setPresentation(icon: Icon?, type: String?, value: String, hasChildren: Boolean) =
-                put(type, value, hasChildren)
+                put(type, value)
 
             override fun setPresentation(icon: Icon?, presentation: XValuePresentation, hasChildren: Boolean) {
                 val text = StringBuilder()
@@ -156,7 +188,7 @@ private fun resolveValues(
                     override fun renderSpecialSymbol(symbol: String) { text.append(symbol) }
                     override fun renderError(error: String) { text.append(error) }
                 })
-                put(presentation.type, text.toString(), hasChildren)
+                put(presentation.type, text.toString())
             }
 
             override fun setFullValueEvaluator(fullValueEvaluator: XFullValueEvaluator) = Unit

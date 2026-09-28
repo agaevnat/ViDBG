@@ -90,6 +90,15 @@ class JvmValueEnricher : ValueEnricher {
             ?: JavaStackFrame(descriptor, false)
     }
 
+    // Thread by its JDWP id (never reused within a VM), function by its Method mirror — a type
+    // member, stable for the whole session unlike object mirrors. A recursive call is the same
+    // scene as its caller: its locals are diffed against the caller's, as a step into it shows them.
+    override fun sceneKeyOf(stack: XExecutionStack, frame: XStackFrame): Any? = jdiOr(null) {
+        val thread = (stack as? JavaExecutionStack)?.threadProxy?.threadReference ?: return@jdiOr null
+        val method = (frame as? JavaStackFrame)?.stackFrameProxy?.location()?.method() ?: return@jdiOr null
+        thread.uniqueID() to method
+    }
+
     override fun locksOf(process: XDebugProcess, stack: XExecutionStack): List<FormattedEntry> = jdiOr(emptyList()) {
         val thread = (stack as? JavaExecutionStack)?.threadProxy?.threadReference ?: return@jdiOr emptyList()
         val vm = thread.virtualMachine()

@@ -9,6 +9,7 @@ import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.graph.RootSection
 import org.vidbg.graph.rows
 import org.vidbg.graph.scan
 import org.vidbg.scene.Scene
@@ -104,10 +105,15 @@ class ViDbgState(private val project: Project) {
             // Line expressions go last: they mostly re-reach objects the variables already show,
             // so the graph hangs under the real variable and these become back-references.
             val (lineValues, locals) = frameChildren.partition { it.xValue != null && enricher?.isLineExpression(it.xValue) == true }
-            val roots = locals + globals + lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }
+            val sections = listOf(
+                RootSection(locals, scene.key),
+                RootSection(globals, scene.topFrame.sourcePosition?.file?.let(::GlobalsScope)),
+                // Not diffed: which expressions the platform shows changes with every line.
+                RootSection(lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }, diffKey = null),
+            )
             enqueueScan { done ->
-                graph.scan(pauseNo, roots, enricher) {
-                    val rows = extras + graph.rows(roots, pauseNo)
+                graph.scan(pauseNo, sections.flatMap { it.roots }, enricher) {
+                    val rows = extras + graph.rows(sections, pauseNo)
                     pause.rows[index] = rows
                     show(request, rows)
                     done()
@@ -167,7 +173,7 @@ class ViDbgState(private val project: Project) {
     }
 
     private fun List<FormattedEntry>.asSnapshots(scope: String): List<VariableSnapshot> =
-        map { entry -> VariableSnapshot(entry.name, entry.type, entry.value, false, scope, entry.identity) }
+        map { entry -> VariableSnapshot(entry.name, entry.type, entry.value, scope, entry.identity) }
 
     private fun runOnEdt(action: () -> Unit) {
         val application = ApplicationManager.getApplication()
@@ -176,6 +182,9 @@ class ViDbgState(private val project: Project) {
 }
 
 private const val SCAN_TIMEOUT_SECONDS = 10L
+
+/** Diff scope of the globals declared in [file] — the same set whichever of its scenes shows them. */
+private data class GlobalsScope(val file: VirtualFile)
 
 /** Everything read during one pause. Valid only while the VM stays suspended; replaced wholesale on the next pause. */
 private class PauseCache {

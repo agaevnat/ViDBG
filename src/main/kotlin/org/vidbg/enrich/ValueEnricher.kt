@@ -75,6 +75,13 @@ interface ValueEnricher {
      */
     fun resolveTopFrame(process: XDebugProcess, stack: XExecutionStack): XStackFrame? = null
 
+    /**
+     * A key equal across pauses for the same thread in the same function — what makes a scene's
+     * locals comparable with their previous read. Null (the default) means no stable key: that
+     * scene's locals are shown without change markers rather than diffed against the wrong ones.
+     */
+    fun sceneKeyOf(stack: XExecutionStack, frame: XStackFrame): Any? = null
+
     /** False to exclude a thread's scene entirely (e.g. runtime housekeeping threads with no interesting state). */
     fun isRelevantThread(stack: XExecutionStack): Boolean = true
 

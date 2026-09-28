@@ -36,8 +36,9 @@ internal fun SessionGraph.scan(pauseNo: Int, roots: List<Resolved>, enricher: Va
         val admitted = mutableListOf<Resolved>()
         for (candidate in candidates) {
             val identity = candidate.snapshot.identity ?: continue
-            nodes.computeIfAbsent(identity) { GraphNode(it) }
+            // A node only for what will be read: a leaf (String, box) or an object past the budget has nothing to keep.
             if (budget > 0 && candidate.isExpandable(enricher) && seen.add(identity)) {
+                nodes.computeIfAbsent(identity) { GraphNode(it) }
                 budget--
                 admitted += candidate
             }
@@ -77,5 +78,7 @@ private fun SessionGraph.read(node: GraphNode, value: XValue, pauseNo: Int, enri
     }
 }
 
+// Any object is read, whatever hasChildren said: the JVM computes it asynchronously and may
+// report `false` before the real answer. An object with nothing inside just reads as empty.
 private fun Resolved.isExpandable(enricher: ValueEnricher?): Boolean =
-    snapshot.hasChildren && xValue != null && enricher?.isOpaque(xValue) != true
+    snapshot.identity != null && xValue != null && enricher?.isOpaque(xValue) != true
