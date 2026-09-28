@@ -25,6 +25,17 @@ class ObjectIdentity(val id: Long, val typeName: String, @Suppress("unused") pri
 data class FormattedEntry(val name: String, val type: String?, val value: String, val identity: ObjectIdentity?)
 
 /**
+ * A thread's locks. [blockedOn]: a lock it's trying to acquire, held by another thread — the
+ * edge deadlock detection follows. [waitingOn]: a lock it released to wait for a signal on
+ * (JVM: inside Object.wait()); no one blocks it from taking the lock, so it's no such edge.
+ */
+data class ThreadLocks(val owned: List<FormattedEntry>, val blockedOn: FormattedEntry?, val waitingOn: FormattedEntry?) {
+    companion object {
+        val NONE = ThreadLocks(emptyList(), null, null)
+    }
+}
+
+/**
  * A global/static declared in a frame's source file. [expression] evaluates it from that frame;
  * [key] identifies it for the whole debug session. [isConstant]: its displayed value can never
  * change during the session (JVM: a static final primitive; C++ would be a const scalar, barring
@@ -85,8 +96,11 @@ interface ValueEnricher {
     /** False to exclude a thread's scene entirely (e.g. runtime housekeeping threads with no interesting state). */
     fun isRelevantThread(stack: XExecutionStack): Boolean = true
 
-    /** Monitors this thread owns or is blocked waiting on. Optional — most debuggers won't have this concept. */
-    fun locksOf(process: XDebugProcess, stack: XExecutionStack): List<FormattedEntry> = emptyList()
+    /** The thread's own name, without the state and ids a stack's display name adds. */
+    fun threadNameOf(stack: XExecutionStack): String? = null
+
+    /** Monitors this thread owns, is blocked on or waits on. Optional — most debuggers won't have this concept. */
+    fun locksOf(process: XDebugProcess, stack: XExecutionStack): ThreadLocks = ThreadLocks.NONE
 
     /**
      * Objects anywhere in the heap holding a live reference to [frame]'s `this` — the reverse of

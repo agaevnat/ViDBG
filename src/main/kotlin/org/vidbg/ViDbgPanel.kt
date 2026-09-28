@@ -46,7 +46,9 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         try {
             sceneModel.removeAllElements()
             for (scene in scenes) {
-                sceneModel.addElement(if (scene.isCurrent) "${scene.threadName} (stopped here)" else scene.threadName)
+                val deadlock = if (scene.deadlock.isNotEmpty()) "⚠ DEADLOCK " else ""
+                val current = if (scene.isCurrent) " (stopped here)" else ""
+                sceneModel.addElement("$deadlock${scene.threadName}$current")
             }
             if (selected in scenes.indices) sceneCombo.selectedIndex = selected
         } finally {

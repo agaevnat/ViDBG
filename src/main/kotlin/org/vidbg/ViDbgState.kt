@@ -239,9 +239,20 @@ class ViDbgState(private val project: Project) {
         if (request != latestRequest) return@runOnEdt
         val rows = pause.rows[index] ?: return@runOnEdt
         val scene = scenes.getOrNull(index) ?: return@runOnEdt
-        val list = scene.locks.asSnapshots("Locks") + pause.referrers[index].orEmpty() + rows
+        val list = scene.headerRows() + pause.referrers[index].orEmpty() + rows
         variables = list
         onVariablesChanged?.invoke(list)
+    }
+
+    /**
+     * The deadlock first (`main → Thread-0 → main`: each blocked on a lock the next one holds),
+     * carrying the lock this thread is blocked on — selecting it highlights that lock's rows.
+     */
+    private fun Scene.headerRows(): List<VariableSnapshot> {
+        val lockRows = (locks.owned + listOfNotNull(locks.blockedOn, locks.waitingOn)).asSnapshots("Locks")
+        if (deadlock.isEmpty()) return lockRows
+        val cycle = (deadlock + deadlock.first()).joinToString(" → ")
+        return listOf(VariableSnapshot(cycle, type = null, value = "", scope = "Deadlock", identity = locks.blockedOn?.identity)) + lockRows
     }
 
     private fun List<FormattedEntry>.asSnapshots(scope: String): List<VariableSnapshot> =

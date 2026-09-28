@@ -45,14 +45,19 @@ private fun resolveScenes(
     stacks: List<XExecutionStack>,
     active: XExecutionStack?,
     enricher: ValueEnricher,
-): List<Scene> = stacks.mapNotNull { stack ->
-    enricher.resolveTopFrame(process, stack)?.let { frame ->
-        Scene(
-            stack.displayName,
-            stack === active,
-            frame,
-            enricher.sceneKeyOf(stack, frame),
-            enricher.locksOf(process, stack),
-        )
+): List<Scene> {
+    val sceneStacks = ArrayList<XExecutionStack>(stacks.size)
+    val scenes = stacks.mapNotNull { stack ->
+        enricher.resolveTopFrame(process, stack)?.let { frame ->
+            sceneStacks += stack
+            Scene(stack.displayName, stack === active, frame, enricher.sceneKeyOf(stack, frame), enricher.locksOf(process, stack))
+        }
+    }
+    val deadlocks = findDeadlocks(scenes)
+    if (deadlocks.isEmpty()) return scenes
+    val names = HashMap<Int, String>()
+    fun nameOf(index: Int) = names.getOrPut(index) { sceneStacks[index].let { enricher.threadNameOf(it) ?: it.displayName } }
+    return scenes.mapIndexed { index, scene ->
+        deadlocks[index]?.let { cycle -> scene.copy(deadlock = cycle.map(::nameOf)) } ?: scene
     }
 }

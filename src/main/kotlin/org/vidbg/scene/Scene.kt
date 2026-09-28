@@ -1,7 +1,7 @@
 package org.vidbg.scene
 
 import com.intellij.xdebugger.frame.XStackFrame
-import org.vidbg.enrich.FormattedEntry
+import org.vidbg.enrich.ThreadLocks
 
 /**
  * One suspended thread's execution line: its top frame + whatever locals/globals are visible from there.
@@ -13,5 +13,10 @@ data class Scene(
     val isCurrent: Boolean,
     val topFrame: XStackFrame,
     val key: Any?,
-    val locks: List<FormattedEntry> = emptyList(),
+    val locks: ThreadLocks = ThreadLocks.NONE,
+    /**
+     * The deadlock this thread is part of, as thread names starting with its own: each is blocked
+     * on a lock the next one holds, and the last on one the first holds. Empty when there's none.
+     */
+    val deadlock: List<String> = emptyList(),
 )

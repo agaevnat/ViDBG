@@ -29,10 +29,12 @@ import com.sun.jdi.InternalException
 import com.sun.jdi.InvalidStackFrameException
 import com.sun.jdi.ObjectCollectedException
 import com.sun.jdi.ObjectReference
+import com.sun.jdi.ThreadReference
 import com.sun.jdi.VMDisconnectedException
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.ThreadLocks
 import org.vidbg.enrich.ValueEnricher
 
 /** Values shown as a leaf: their fields (a String's byte[] and hash, a box's value) are noise. Enums too. */
@@ -100,24 +102,36 @@ class JvmValueEnricher : ValueEnricher {
         thread.uniqueID() to method
     }
 
-    override fun locksOf(process: XDebugProcess, stack: XExecutionStack): List<FormattedEntry> = jdiOr(emptyList()) {
-        val thread = (stack as? JavaExecutionStack)?.threadProxy?.threadReference ?: return@jdiOr emptyList()
-        val vm = thread.virtualMachine()
-        val entries = mutableListOf<FormattedEntry>()
-        if (vm.canGetOwnedMonitorInfo()) {
-            val owned = thread.ownedMonitors()
-            owned.forEachIndexed { index, monitor ->
-                val name = if (owned.size == 1) "owns" else "owns[$index]"
-                entries += FormattedEntry(name, monitor.referenceType().name(), monitor.toString(), identityOf(monitor))
-            }
-        }
-        if (vm.canGetCurrentContendedMonitor()) {
-            thread.currentContendedMonitor()?.let { monitor ->
-                entries += FormattedEntry("waitingOn", monitor.referenceType().name(), monitor.toString(), identityOf(monitor))
-            }
-        }
-        entries
+    override fun threadNameOf(stack: XExecutionStack): String? = jdiOr(null) {
+        (stack as? JavaExecutionStack)?.threadProxy?.name()
     }
+
+    override fun locksOf(process: XDebugProcess, stack: XExecutionStack): ThreadLocks = jdiOr(ThreadLocks.NONE) {
+        val thread = (stack as? JavaExecutionStack)?.threadProxy?.threadReference ?: return@jdiOr ThreadLocks.NONE
+        val vm = thread.virtualMachine()
+        val owned = if (vm.canGetOwnedMonitorInfo()) thread.ownedMonitors() else emptyList()
+        // For a thread the debugger suspended, status() is what it was doing before — cached by
+        // JDI for the suspension and already read by the IDE for its thread list, so free. It
+        // also separates the two cases the contended-monitor call mixes: a monitor being entered
+        // (synchronized) and one waited on inside Object.wait(). A running or sleeping thread has
+        // neither, so that round trip is skipped for it.
+        val status = thread.status()
+        val blocked = status == ThreadReference.THREAD_STATUS_MONITOR
+        val contended = if ((blocked || status == ThreadReference.THREAD_STATUS_WAIT) && vm.canGetCurrentContendedMonitor()) {
+            thread.currentContendedMonitor()
+        } else {
+            null
+        }
+        ThreadLocks(
+            owned = owned.mapIndexed { index, monitor -> objectEntry(if (owned.size == 1) "owns" else "owns[$index]", monitor) },
+            blockedOn = contended?.takeIf { blocked }?.let { objectEntry("blockedOn", it) },
+            waitingOn = contended?.takeUnless { blocked }?.let { objectEntry("waitingOn", it) },
+        )
+    }
+
+    // No value text: JDI's toString ("instance of X(id=N)") only repeats the type and the identity.
+    private fun objectEntry(name: String, ref: ObjectReference) =
+        FormattedEntry(name, ref.referenceType().name(), "", identityOf(ref))
 
     override fun referrersOf(process: XDebugProcess, frame: XStackFrame, max: Int, onDone: (List<FormattedEntry>?) -> Unit) {
         val debugProcess = (process as? JavaDebugProcess)?.debuggerSession?.process
@@ -134,9 +148,7 @@ class JvmValueEnricher : ValueEnricher {
             onDone(jdiOr(null) {
                 val self = proxy.thisObject() ?: return@jdiOr null
                 if (!self.virtualMachine().canGetInstanceInfo()) return@jdiOr null
-                self.referringObjects(max.toLong()).mapIndexed { index, referrer ->
-                    FormattedEntry("referrerOfThis[$index]", referrer.referenceType().name(), referrer.toString(), identityOf(referrer))
-                }
+                self.referringObjects(max.toLong()).mapIndexed { index, referrer -> objectEntry("referrerOfThis[$index]", referrer) }
             })
         }
     }
