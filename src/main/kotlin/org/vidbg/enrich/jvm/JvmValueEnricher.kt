@@ -6,6 +6,7 @@ import com.intellij.debugger.engine.JavaStackFrame
 import com.intellij.debugger.engine.JavaValue
 import com.intellij.debugger.engine.evaluation.EvaluateException
 import com.intellij.debugger.impl.PrioritizedTask
+import com.intellij.debugger.ui.impl.watch.FieldDescriptorImpl
 import com.intellij.debugger.ui.impl.watch.StackFrameDescriptorImpl
 import com.intellij.debugger.ui.impl.watch.WatchItemDescriptor
 import com.intellij.openapi.application.ReadAction
@@ -40,6 +41,7 @@ import com.sun.jdi.VMDisconnectedException
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ThreadLocks
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.enrich.ValueKind
@@ -98,6 +100,10 @@ class JvmValueEnricher : ValueEnricher {
             }
         }
     }
+
+    // A frame's "Static" group lists its class's static fields as field descriptors. No JDWP: the field is already known.
+    override fun storageOf(value: XValue): Storage =
+        if (((value as? JavaValue)?.descriptor as? FieldDescriptorImpl)?.field?.isStatic == true) Storage.STATIC else Storage.LOCAL
 
     // Real locals, `this` and arguments have their own descriptors; the platform's extra
     // "values used on this line" are created as watch items.
@@ -242,6 +248,8 @@ class JvmValueEnricher : ValueEnricher {
                         displayName = "${statics.psiClass.name}.${field.name}",
                         key = "${statics.qualifiedName ?: statics.psiClass.name}.${field.name}",
                         isConstant = field.isConstant,
+                        // The JVM has no globals: all of these are classes' static fields.
+                        storage = Storage.STATIC,
                     ) to statics.jvmName.takeUnless { isCurrent }
                 }
             }

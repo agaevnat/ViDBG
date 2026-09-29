@@ -20,6 +20,7 @@ import org.vidbg.graph.scan
 import org.vidbg.scene.Scene
 import org.vidbg.scene.SceneFrame
 import org.vidbg.scene.collectScenes
+import org.vidbg.scene.platformKeyOf
 import org.vidbg.scene.sceneFrame
 import org.vidbg.snapshot.Join
 import org.vidbg.snapshot.Resolved
@@ -192,7 +193,9 @@ class ViDbgState(private val project: Project) {
         val known = when {
             depth == 0 -> scene.top
             // Frames from the platform came resolved, all of them.
-            scene.platformFrames.isNotEmpty() -> scene.platformFrames[depth].let { SceneFrame(it, scene.frames[depth], it.equalityObject) }
+            scene.platformFrames.isNotEmpty() -> scene.platformFrames[depth].let {
+                SceneFrame(it, scene.frames[depth], source.enricher.platformKeyOf(scene.stack, it))
+            }
             else -> pause.frames[ref]
         }
         if (known != null) {
@@ -240,7 +243,7 @@ class ViDbgState(private val project: Project) {
                 }
             }
         }
-        frame.frame.collectVariables(enricher, withAddresses = true) { join.put(0, it) }
+        frame.frame.collectVariables(enricher, roots = true) { join.put(0, it) }
         globalsOf(frame.frame, pause, source) { join.put(1, it) }
     }
 

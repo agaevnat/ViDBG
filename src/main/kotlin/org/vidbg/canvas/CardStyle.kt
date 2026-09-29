@@ -3,6 +3,7 @@ package org.vidbg.canvas
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueKind
 import java.awt.Color
 
@@ -49,6 +50,16 @@ internal object CardStyle {
     }
 
     fun palette(kind: ValueKind): Palette = palettes[kind.ordinal]
+
+    /** A global's warning red, a static field's yellow — whatever is one or points at one — else its value's kind. */
+    fun palette(kind: ValueKind, storage: Storage): Palette = when (storage) {
+        Storage.LOCAL -> palette(kind)
+        Storage.STATIC -> static
+        Storage.GLOBAL -> global
+    }
+
+    private val static = palette(0xC9A227, 0xE5C84B, 0xB8860B, 0xD4A93A)
+    private val global = palette(0xD9434F, 0xEA5B67, 0xC2456B, 0xD9667F)
 
     /**
      * [value]: the accent pushed toward the theme's text color — the same hue, but the big value

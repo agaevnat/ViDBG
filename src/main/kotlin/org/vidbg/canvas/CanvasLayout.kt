@@ -4,6 +4,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueKind
 import org.vidbg.graph.CanvasModel
 import org.vidbg.graph.CanvasObject
@@ -109,7 +110,11 @@ internal class Face(
     val expandable: Boolean,
     val typeWidth: Int = 0,
     val addressWidth: Int = 0,
+    val storage: Storage = Storage.LOCAL,
 ) {
+    /** The card's colors: its value's kind — unless it's a static field or a global, which stand out as such. */
+    val palette: CardStyle.Palette get() = CardStyle.palette(kind, storage)
+
     private fun leadWidth(m: Metrics): Int {
         val chevron = if (expandable) m.chevron + m.badgeGap else 0
         val badge = if (change == Change.ADDED || change == Change.CHANGED) m.badge + m.badgeGap else 0
@@ -136,7 +141,7 @@ internal class Face(
         return Face(
             ellipsize(name, row - typeWidth, m.nameMetrics), type,
             ellipsize(value, inner, m.valueMetrics), address,
-            kind, change, reference, expandable, typeWidth, m.addressMetrics.stringWidth(address),
+            kind, change, reference, expandable, typeWidth, m.addressMetrics.stringWidth(address), storage,
         )
     }
 }
@@ -165,7 +170,10 @@ internal class Row(
     val tooltip: String,
     /** A map entry's pointer key: its arrow, which leaves by the card's left side. */
     val keyTarget: Int = -1,
-)
+) {
+    /** Its value's kind — or, pointing at a global or static variable, that one's warning colors. */
+    val palette: CardStyle.Palette get() = CardStyle.palette(kind, identity?.storage ?: Storage.LOCAL)
+}
 
 /**
  * A laid-out card; its shape and gradients are rebuilt only when it moves. [key]: the identity of
@@ -225,7 +233,7 @@ internal class Box(
 
     private fun build(m: Metrics) {
         shape =RoundRectangle2D.Float(rect.x + 0.5f, rect.y + 0.5f, rect.width - 1f, rect.height - 1f, m.arc, m.arc)
-        val palette = CardStyle.palette(face.kind)
+        val palette = face.palette
         val x0 = rect.x.toFloat()
         val y0 = rect.y.toFloat()
         val x1 = rect.maxX.toFloat()
@@ -250,8 +258,8 @@ internal class Box(
 internal class Edge(val from: Box, val to: Box, val row: Row?, m: Metrics, private val fromLeft: Boolean = false) {
     val curve = Path2D.Float()
     val head = Path2D.Float()
-    val headColor: Color = CardStyle.palette(to.face.kind).start
-    private val startColor: Color = CardStyle.palette(row?.kind ?: from.face.kind).end
+    val headColor: Color = to.face.palette.start
+    private val startColor: Color = (row?.palette ?: from.face.palette).end
 
     /** A pointer — a root reference or a field — leaves from a dot on the border; an object's summary arrows don't. */
     val anchored = row != null || from.face.reference
@@ -603,15 +611,19 @@ private fun faceOf(slot: CanvasSlot): Face {
     return Face(
         name = slot.name, type = shortType(slot.identity?.typeName ?: slot.type), value = value, address = address,
         kind = slot.kind, change = slot.change, reference = slot.target >= 0, expandable = false,
+        // Its own storage first; else, a pointer to a global or static variable warns like it.
+        storage = slot.storage.takeIf { it != Storage.LOCAL } ?: slot.identity?.storage ?: Storage.LOCAL,
     )
 }
 
 private fun faceOf(obj: CanvasObject, expandable: Boolean): Face {
     val type = shortType(obj.identity.typeName)
     // A plain object has no value text of its own (a collection has `size = 3`): its class name stands in.
+    // Nameless — unless it's a global or static variable's own memory, which it's named and tinted as.
     return Face(
-        name = "", type = type, value = obj.value.trim().ifEmpty { type },
+        name = obj.identity.name.orEmpty(), type = type, value = obj.value.trim().ifEmpty { type },
         address = obj.identity.label, kind = obj.kind, change = obj.change, reference = false, expandable = expandable,
+        storage = obj.identity.storage,
     )
 }
 

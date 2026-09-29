@@ -14,13 +14,17 @@ import com.intellij.xdebugger.frame.XValue
  * [anchor] keeps [id] stable while this identity is held. On the JVM it's the JDI mirror: JDI
  * only disposes an object id once its mirror is garbage collected on the debugger side, so
  * holding the mirror gives the same object the same id across pauses. Not part of equality.
- * [label] is how the id is shown: the JVM's object id, or a native address in hex.
+ * [label] is how the id is shown: the JVM's object id, or a native address in hex. [name] and
+ * [storage]: an object that is a global or static variable's own memory (native: found by its
+ * address) — named and tinted like that variable, whichever pointer leads to it.
  */
 class ObjectIdentity(
     val id: Long,
     val typeName: String,
     @Suppress("unused") private val anchor: Any? = null,
     val label: String = "#$id",
+    val name: String? = null,
+    val storage: Storage = Storage.LOCAL,
 ) {
     override fun equals(other: Any?): Boolean = other is ObjectIdentity && other.id == id && other.typeName == typeName
     override fun hashCode(): Int = 31 * id.hashCode() + typeName.hashCode()
@@ -29,6 +33,12 @@ class ObjectIdentity(
 
 /** What a value is — for how it's drawn, not its exact type. A reference has the kind of the object it references. */
 enum class ValueKind { NUMBER, BOOLEAN, TEXT, NULL, OBJECT, ARRAY, OTHER }
+
+/** Where a root variable lives: a function's own, a class's static field, or a global — the last two tint its card. */
+enum class Storage { LOCAL, STATIC, GLOBAL }
+
+/** What [ValueEnricher.locate] finds out about one value. [address] and [storage]: roots only. */
+class Located(val identity: ObjectIdentity?, val address: String? = null, val storage: Storage = Storage.LOCAL)
 
 /** A value read straight from the debugger backend (JDI) with no XValue behind it to lazily resolve — already formatted. */
 data class FormattedEntry(val name: String, val type: String?, val value: String, val identity: ObjectIdentity?)
@@ -49,8 +59,15 @@ data class ThreadLocks(val owned: List<FormattedEntry>, val blockedOn: Formatted
  * [key] identifies it for the whole debug session. [isConstant]: its displayed value can never
  * change during the session (JVM: a static final primitive; C++ would be a const scalar, barring
  * const_cast), so the first value read may be reused instead of evaluating it on every pause.
+ * [storage]: a class's static field, or a true global.
  */
-data class GlobalDeclaration(val expression: String, val displayName: String, val key: String, val isConstant: Boolean)
+data class GlobalDeclaration(
+    val expression: String,
+    val displayName: String,
+    val key: String,
+    val isConstant: Boolean,
+    val storage: Storage = Storage.GLOBAL,
+)
 
 /**
  * One implementation per debugger backend (JVM/JDI today). The platform's own XValue/XStackFrame
@@ -67,19 +84,18 @@ interface ValueEnricher {
     fun identityOf(value: XValue): ObjectIdentity?
 
     /**
-     * [identityOf] for a whole batch (one container's children), [onDone] once, on any thread.
-     * [parent]: the value whose children these are; null for a frame's locals or globals. With
-     * [withAddresses], also each value's own location as shown (native: `&x`), or a null list where
-     * the debugger has no such concept (the JVM). Only asked for roots: a card's corner shows it, a
-     * row doesn't. The default asks each value; a debugger where finding an identity costs a round
-     * trip (native: evaluating `&x`) overrides this to make the whole batch one trip.
+     * [identityOf] for a whole batch (one container's children), [onDone] once, in order, on any
+     * thread. [parent]: the value whose children these are; null for a frame's locals or globals.
+     * For [roots], also each value's own location as shown (native: `&x`; none on the JVM) and its
+     * [Storage] — what only a root card shows. The default asks each value; a debugger where
+     * finding these costs a round trip (native: evaluating `&x`) overrides this to make the whole
+     * batch one trip.
      */
-    fun identitiesOf(
-        values: List<XValue>,
-        parent: XValue?,
-        withAddresses: Boolean,
-        onDone: (identities: List<ObjectIdentity?>, addresses: List<String?>?) -> Unit,
-    ) = onDone(values.map(::identityOf), null)
+    fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, onDone: (List<Located>) -> Unit) =
+        onDone(values.map { Located(identityOf(it), storage = if (roots) storageOf(it) else Storage.LOCAL) })
+
+    /** A root's [Storage], when cheap to tell from the value alone (the default [locate] asks it). */
+    fun storageOf(value: XValue): Storage = Storage.LOCAL
 
     /** Declared type when the platform's own presentation omits it (e.g. primitives, String). */
     fun typeOf(value: XValue): String? = null
@@ -141,6 +157,13 @@ interface ValueEnricher {
 
     /** False to exclude a thread's scene entirely (e.g. runtime housekeeping threads with no interesting state). */
     fun isRelevantThread(stack: XExecutionStack): Boolean = true
+
+    /**
+     * [isRelevantThread] for a thread listed through the platform's own [frames], once they're
+     * known — for debuggers whose threads can't be told apart by name (native: the OS's worker
+     * threads, with no frame of the program's own code). The current thread is always kept.
+     */
+    fun isRelevantStack(stack: XExecutionStack, frames: List<XStackFrame>): Boolean = true
 
     /**
      * The frame as the IDE's frames list names it (`mainTask:31, Main`), when the frame's own

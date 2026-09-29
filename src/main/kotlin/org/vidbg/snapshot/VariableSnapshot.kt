@@ -1,6 +1,7 @@
 package org.vidbg.snapshot
 
 import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueKind
 
 /** One displayed row. */
@@ -20,6 +21,8 @@ data class VariableSnapshot(
     val kind: ValueKind = ValueKind.OTHER,
     /** Where the value itself lives (native: `&x`), for display; roots only, null where unknown or no such concept. */
     val address: String? = null,
+    /** Roots only: a class's static field or a global, which tints the card. */
+    val storage: Storage = Storage.LOCAL,
 )
 
 /** [REMOVED] rows carry the last value seen before the variable, field or element disappeared. */

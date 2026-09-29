@@ -43,6 +43,14 @@ data class Scene(
  */
 class SceneFrame(val frame: XStackFrame, val title: String, val key: Any?)
 
+/**
+ * [SceneFrame.key] of a frame from the platform's own list: the adapter's, else the frame's equality
+ * object — what the platform keeps a frame's variables tree by between steps, but that may not name
+ * the function (CLion's is thread + depth: `main` and a call it steps into would share one key).
+ */
+fun ValueEnricher?.platformKeyOf(stack: XExecutionStack, frame: XStackFrame): Any? =
+    this?.sceneKeyOf(stack, frame) ?: frame.equalityObject
+
 /** Frame [depth] of [stack], or null if it can't be resolved. On the debugger's thread ([ValueEnricher.onDebuggerThread]). */
 fun ValueEnricher.sceneFrame(process: XDebugProcess, stack: XExecutionStack, depth: Int): SceneFrame? =
     resolveFrame(process, stack, depth)?.let { frame ->

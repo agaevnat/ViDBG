@@ -1,6 +1,7 @@
 package org.vidbg.graph
 
 import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueKind
 import org.vidbg.snapshot.Change
 
@@ -36,6 +37,8 @@ class CanvasSlot(
     val key: String? = null,
     /** Like [target], for a [key] that is a pointer: its own arrow. */
     val keyTarget: Int = -1,
+    /** Roots only: a static field or a global, which tints the card. */
+    val storage: Storage = Storage.LOCAL,
 )
 
 /**
@@ -90,11 +93,11 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
         section.roots.forEachIndexed { index, root ->
             val s = root.snapshot
             val target = reach(s.identity, s.value, s.kind, column = 1, fromCard = cardIndex++, fromObject = -1)
-            slots += CanvasSlot(s.name, s.type, s.value, s.kind, diff?.changeAt(index), s.identity, target, s.address)
+            slots += CanvasSlot(s.name, s.type, s.value, s.kind, diff?.changeAt(index), s.identity, target, s.address, storage = s.storage)
         }
         diff?.removed?.forEach {
             cardIndex++
-            slots += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.identity, target = -1, it.address)
+            slots += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.identity, target = -1, it.address, storage = it.storage)
         }
         CanvasSection(section.title, slots)
     }

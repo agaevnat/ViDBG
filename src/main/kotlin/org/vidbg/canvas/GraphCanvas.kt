@@ -370,7 +370,7 @@ class GraphCanvas : JComponent() {
             // Anchors over the cards: a dot on the border where a pointer leaves its card or row.
             for (edge in layout.edges) {
                 if (!edge.anchored || !clip.intersects(edge.bounds)) continue
-                g.color = CardStyle.palette(edge.row?.kind ?: edge.from.face.kind).accent
+                g.color = (edge.row?.palette ?: edge.from.face.palette).accent
                 g.fillOval(edge.startX - m.anchor / 2, edge.startY - m.anchor / 2, m.anchor, m.anchor)
             }
         } finally {
@@ -447,7 +447,7 @@ class GraphCanvas : JComponent() {
     private fun paintHeader(g: Graphics2D, box: Box, m: Metrics) {
         val r = box.rect
         val face = box.face
-        val palette = CardStyle.palette(face.kind)
+        val palette = face.palette
         val left = r.x + m.pad
         val right = r.x + r.width - m.pad
         val topBaseline = r.y + m.pad + m.nameMetrics.ascent
@@ -489,7 +489,7 @@ class GraphCanvas : JComponent() {
         val y = box.rect.y + row.y
         val composite = g.composite
         if (row.change == Change.REMOVED) g.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, REMOVED_ALPHA)
-        val palette = CardStyle.palette(row.kind)
+        val palette = row.palette
         // The selected row itself; with cards selected, every row pointing at one of them.
         if (row === selectedRow || row.identity != null && row.identity in groupKeys) {
             g.color = CardStyle.rowSelection

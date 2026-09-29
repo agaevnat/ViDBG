@@ -17,6 +17,7 @@ import com.intellij.xdebugger.frame.presentation.XValuePresentation
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.xdebugger.impl.ui.XDebuggerUIConstants
 import org.vidbg.enrich.GlobalDeclaration
+import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.enrich.ValueKind
 import java.util.concurrent.TimeUnit
@@ -33,10 +34,10 @@ class Resolved(val snapshot: VariableSnapshot, val xValue: XValue?)
  * Children of a container (a frame's locals, an object's fields), pulled lazily on demand — same
  * expand model real debuggers use. Also expands any groups the debugger attaches (e.g. Java's
  * "Static" group for the current frame's class), flattened in with [VariableSnapshot.scope] set to
- * the group name. [withAddresses]: roots (a frame's locals) — see [ValueEnricher.identitiesOf].
+ * the group name. [roots]: these are root variables (a frame's locals) — see [ValueEnricher.locate].
  */
-fun XValueContainer.collectVariables(enricher: ValueEnricher?, withAddresses: Boolean = false, onDone: (List<Resolved>) -> Unit) {
-    collectScoped(enricher, scope = null, parent = this as? XValue, withAddresses, onDone)
+fun XValueContainer.collectVariables(enricher: ValueEnricher?, roots: Boolean = false, onDone: (List<Resolved>) -> Unit) {
+    collectScoped(enricher, scope = null, parent = this as? XValue, roots, onDone)
 }
 
 /**
@@ -62,8 +63,12 @@ fun XStackFrame.collectGlobals(
     }
 
     val join = Join<Pair<String, XValue>?>(pending.size) { evaluated ->
-        resolveValues(evaluated.filterNotNull(), enricher, "Globals", parent = null, withAddresses = true) { fresh ->
-            val freshByName = fresh.associateBy { it.snapshot.name }
+        resolveValues(evaluated.filterNotNull(), enricher, "Globals", parent = null, roots = true) { fresh ->
+            val byName = fresh.associateBy { it.snapshot.name }
+            // Where each lives is what its declaration says: an evaluated expression can't tell a static field from a global.
+            val freshByName = pending.mapNotNull { declaration ->
+                byName[declaration.displayName]?.let { declaration.displayName to Resolved(it.snapshot.copy(storage = declaration.storage), it.xValue) }
+            }.toMap()
             for (declaration in pending) {
                 if (declaration.isConstant) freshByName[declaration.displayName]?.let { constants[declaration.key] = it.snapshot }
             }
@@ -90,7 +95,7 @@ private fun XValueContainer.collectScoped(
     enricher: ValueEnricher?,
     scope: String?,
     parent: XValue?,
-    withAddresses: Boolean,
+    roots: Boolean,
     onDone: (List<Resolved>) -> Unit,
 ) {
     val allEntries = mutableListOf<Pair<String, XValue>>()
@@ -102,10 +107,10 @@ private fun XValueContainer.collectScoped(
         // Slot 0 is this container's own entries, then one slot per group — fixed order,
         // whatever order the async parts actually finish in.
         val join = Join<List<Resolved>>(1 + allGroups.size) { onDone(it.flatten()) }
-        resolveValues(allEntries.toList(), enricher, scope, parent, withAddresses) { join.put(0, it) }
+        resolveValues(allEntries.toList(), enricher, scope, parent, roots) { join.put(0, it) }
         allGroups.toList().forEachIndexed { index, group ->
             // A group is only a heading: its values are still the parent's.
-            group.collectScoped(enricher, group.name, parent, withAddresses) { join.put(index + 1, it) }
+            group.collectScoped(enricher, group.name, parent, roots) { join.put(index + 1, it) }
         }
     }
 
@@ -153,17 +158,16 @@ private fun resolveValues(
     enricher: ValueEnricher?,
     scope: String?,
     parent: XValue?,
-    withAddresses: Boolean,
+    roots: Boolean,
     onDone: (List<Resolved>) -> Unit,
 ) {
     val join = Join<Resolved>(entries.size) { resolved ->
         if (enricher == null) return@Join onDone(resolved)
-        enricher.identitiesOf(entries.map { it.second }, parent, withAddresses) { identities, addresses ->
+        enricher.locate(entries.map { it.second }, parent, roots) { located ->
             onDone(resolved.mapIndexed { i, it ->
-                val identity = identities[i]
-                val address = addresses?.get(i)
-                if (identity == null && address == null) it
-                else Resolved(it.snapshot.copy(identity = identity, address = address), it.xValue)
+                val found = located[i]
+                if (found.identity == null && found.address == null && found.storage == Storage.LOCAL) it
+                else Resolved(it.snapshot.copy(identity = found.identity, address = found.address, storage = found.storage), it.xValue)
             })
         }
     }

@@ -74,7 +74,8 @@ private fun resolveScenes(
             join.put(index, Scene(stack.displayName, stack === active, stack, top, frames, locks = locks))
         } else {
             stack.platformFrames(MAX_FRAMES) { frames ->
-                join.put(index, frames.firstOrNull()?.let { platformScene(stack, stack === active, frames) })
+                val keep = frames.isNotEmpty() && (stack === active || enricher?.isRelevantStack(stack, frames) != false)
+                join.put(index, if (keep) platformScene(stack, stack === active, frames, enricher) else null)
             }
         }
     }
@@ -82,12 +83,11 @@ private fun resolveScenes(
 
 /**
  * A scene from the platform's own frames — all of them already resolved, so picking any is free.
- * [SceneFrame.key] is the frame's equality object: what the platform itself keeps a frame's
- * variables tree by between steps; null when the debugger gives none.
+ * [SceneFrame.key]: see [platformKeyOf]; null when neither the adapter nor the debugger gives one.
  */
-private fun platformScene(stack: XExecutionStack, isCurrent: Boolean, frames: List<XStackFrame>): Scene {
+private fun platformScene(stack: XExecutionStack, isCurrent: Boolean, frames: List<XStackFrame>, enricher: ValueEnricher?): Scene {
     val titles = frames.map { frame -> SimpleColoredText().also(frame::customizePresentation).texts.joinToString("") }
-    val top = SceneFrame(frames[0], titles[0], frames[0].equalityObject)
+    val top = SceneFrame(frames[0], titles[0], enricher.platformKeyOf(stack, frames[0]))
     return Scene(stack.displayName, isCurrent, stack, top, titles, platformFrames = frames)
 }
 
