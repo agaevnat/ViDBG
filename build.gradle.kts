@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.intellij.platform") version "2.19.0"
 }
 
+/** The installed CLion: runCLion's IDE and the source of the native debugger's API. */
+val clionPath = "D:/JetBrains/CLion"
+
 group = "org.vidbg"
 version = "1.0-SNAPSHOT"
 
@@ -20,6 +23,13 @@ dependencies {
         bundledPlugin("com.intellij.java")
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
     }
+    // The native debugger's API, for the CIDR adapter only: compiled against, never bundled — at
+    // run time it comes from the IDE, and only where the IDE has it (see vidbg-cidr.xml).
+    compileOnly(files(
+        "$clionPath/plugins/nativeDebug-plugin/lib/modules/intellij.cidr.debugger.core.jar",
+        "$clionPath/plugins/nativeDebug-plugin/lib/modules/intellij.cidr.debugger.backend.jar",
+        "$clionPath/plugins/nativeDebug-plugin/lib/modules/intellij.cidr.runner.jar",
+    ))
 }
 
 intellijPlatform {
@@ -38,7 +48,7 @@ intellijPlatform {
 intellijPlatformTesting {
     runIde {
         register("runCLion") {
-            localPath = file("D:/JetBrains/CLion")
+            localPath = file(clionPath)
         }
     }
 }

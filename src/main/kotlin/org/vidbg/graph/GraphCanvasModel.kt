@@ -30,6 +30,8 @@ class CanvasSlot(
     val change: Change?,
     val identity: ObjectIdentity?,
     val target: Int,
+    /** Where the value itself lives (native: `&x`) — roots only. */
+    val address: String? = null,
 )
 
 /**
@@ -84,11 +86,11 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
         section.roots.forEachIndexed { index, root ->
             val s = root.snapshot
             val target = reach(s.identity, s.value, s.kind, column = 1, fromCard = cardIndex++, fromObject = -1)
-            slots += CanvasSlot(s.name, s.type, s.value, s.kind, diff?.changeAt(index), s.identity, target)
+            slots += CanvasSlot(s.name, s.type, s.value, s.kind, diff?.changeAt(index), s.identity, target, s.address)
         }
         diff?.removed?.forEach {
             cardIndex++
-            slots += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.identity, target = -1)
+            slots += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.identity, target = -1, it.address)
         }
         CanvasSection(section.title, slots)
     }

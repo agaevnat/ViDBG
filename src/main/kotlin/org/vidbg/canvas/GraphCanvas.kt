@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
  * when they're all plain values. A field holding a pointer gets its own arrow from its row; a
  * collapsed card sends one arrow per object its hidden fields reference, from its border.
  *
- * Cards can be dragged. A drag rebuilds only the moved card and its own arrows and repaints only
+ * Cards can be dragged, one or a Ctrl (Cmd) + click selection of them together. A drag rebuilds only the moved cards and their own arrows and repaints only
  * the area they cover. Where cards were moved is remembered per scene — each function has its own
  * layout — and what was expanded per object, wherever it shows up: both survive stepping, and are
  * dropped with the debug session ([forgetSession]).
@@ -55,8 +55,14 @@ class GraphCanvas : JComponent() {
     private var model = CanvasModel.EMPTY
     private var layout = CanvasLayout.of(model, Metrics(this), moved = emptyMap(), expanded = emptySet())
 
-    /** The selected card's key: the identity of its object, or the card itself for a plain value. */
-    private var selected: Any? = null
+    /**
+     * The selected cards, by [Box.placeKey] — stable across layouts, so the selection survives
+     * expanding and stepping. Ctrl (Cmd) + click adds or removes one; a drag moves them all.
+     */
+    private val group = LinkedHashSet<Any>()
+
+    /** [Box.key]s of [group]'s cards: the objects they show, for the rows pointing at them. Follows every change of either. */
+    private var groupKeys: Set<Any> = emptySet()
 
     /**
      * Or a pointer row, selected instead of a card: its own arrow and its target stand out, not
@@ -103,14 +109,29 @@ class GraphCanvas : JComponent() {
                     toggle(box)
                     return
                 }
-                val row = box?.rowAt(at, layout.metrics)
-                val identity = row?.identity ?: box?.identity
+                val additive = e.isControlDown || e.isMetaDown
+                // Ctrl works on whole cards: a row can't be part of a group.
+                val row = if (additive) null else box?.rowAt(at, layout.metrics)
+                var collapseTo: Any? = null
                 selectedRow = row?.takeIf { it.identity != null }
                 selectedRowAt = selectedRow?.let { RowAt(box!!.key, it.index) }
-                selected = if (selectedRow != null) null else box?.key
-                repaint()
-                onSelect?.invoke(identity)
-                drag = box?.let { Drag(it, at.x - it.rect.x, at.y - it.rect.y, e.point) }
+                when {
+                    additive -> if (box != null && !group.remove(box.placeKey)) group += box.placeKey
+                    box == null || selectedRow != null -> group.clear()
+                    // Pressed inside the group: kept whole so it can be dragged; a plain click narrows it on release.
+                    box.placeKey in group -> if (group.size > 1) collapseTo = box.placeKey
+                    else -> {
+                        group.clear()
+                        group += box.placeKey
+                    }
+                }
+                groupChanged()
+                onSelect?.invoke(if (additive && box?.placeKey !in group) null else row?.identity ?: box?.identity)
+                drag = box?.let { grabbed ->
+                    // A card grabbed outside the group (by a row) moves alone.
+                    val members = if (grabbed.placeKey in group) layout.boxes.filter { it.placeKey in group } else listOf(grabbed)
+                    Drag(members, members.map { Point(it.rect.x, it.rect.y) }, at, e.point, collapseTo)
+                }
                 pan = if (box == null) viewport?.let { e.locationOnScreen to it.viewPosition } else null
             }
 
@@ -133,12 +154,21 @@ class GraphCanvas : JComponent() {
                     // A click that wobbles a pixel or two is still a click, not a move.
                     if (abs(e.x - drag.origin.x) + abs(e.y - drag.origin.y) < layout.metrics.dragThreshold) return
                     drag.moving = true
-                    layout.raise(drag.box)
+                    drag.members.forEach(layout::raise)
                 }
                 val width = layout.size.width
                 val height = layout.size.height
                 val at = toLayout(e.point)
-                repaint(toView(layout.move(drag.box, at.x - drag.dx, at.y - drag.dy)))
+                // One offset for the whole group, stopped at the top and left edges as a block — no card pushed out of formation.
+                val dx = max(at.x - drag.press.x, -drag.minX)
+                val dy = max(at.y - drag.press.y, -drag.minY)
+                // Started from the first card's area, not an empty Rectangle: that one's (0, 0) would join the union.
+                var dirty: Rectangle? = null
+                drag.members.forEachIndexed { i, box ->
+                    val area = layout.move(box, drag.starts[i].x + dx, drag.starts[i].y + dy)
+                    dirty = dirty?.apply { add(area) } ?: area
+                }
+                dirty?.let { repaint(toView(it)) }
                 // Dragged past the edge: the scroll pane must learn the canvas grew before it can scroll there.
                 if (layout.size.width != width || layout.size.height != height) revalidate()
                 scrollRectToVisible(Rectangle(e.x, e.y, 1, 1))
@@ -148,10 +178,19 @@ class GraphCanvas : JComponent() {
                 pan = null
                 val drag = drag ?: return
                 this@GraphCanvas.drag = null
-                if (!drag.moving) return
+                if (!drag.moving) {
+                    drag.collapseTo?.let {
+                        group.clear()
+                        group += it
+                        groupChanged()
+                    }
+                    return
+                }
                 val scale = JBUIScale.scale(1f)
-                val at = Point((drag.box.rect.x / scale).roundToInt(), (drag.box.rect.y / scale).roundToInt())
-                moved.getOrPut(scene) { HashMap() }[drag.box.placeKey] = at
+                val places = moved.getOrPut(scene) { HashMap() }
+                for (box in drag.members) {
+                    places[box.placeKey] = Point((box.rect.x / scale).roundToInt(), (box.rect.y / scale).roundToInt())
+                }
             }
 
             override fun mouseWheelMoved(e: MouseWheelEvent) {
@@ -219,17 +258,25 @@ class GraphCanvas : JComponent() {
     fun forgetSession() {
         moved.clear()
         expanded.clear()
-        selected = null
+        group.clear()
         selectedRow = null
         selectedRowAt = null
+        groupChanged()
     }
 
     /** From outside (the inspector): select the card showing [identity] and scroll it into view. */
     fun select(identity: ObjectIdentity?) {
-        selected = identity
+        val box = identity?.let(layout::boxOf)
+        group.clear()
+        box?.let { group += it.placeKey }
         selectedRow = null
         selectedRowAt = null
-        identity?.let(layout::rectOf)?.let { scrollRectToVisible(toView(it)) }
+        groupChanged()
+        box?.let { scrollRectToVisible(toView(it.rect)) }
+    }
+
+    private fun groupChanged() {
+        groupKeys = if (group.isEmpty()) emptySet() else layout.boxes.filter { it.placeKey in group }.mapTo(HashSet()) { it.key }
         repaint()
     }
 
@@ -272,7 +319,7 @@ class GraphCanvas : JComponent() {
         // Rows are rebuilt with every layout: the selected one is found again where it was.
         selectedRow = selectedRowAt?.let { at -> layout.boxes.lastOrNull { it.key == at.box }?.rows?.getOrNull(at.index) }
         revalidate()
-        repaint()
+        groupChanged()
     }
 
     override fun paintComponent(graphics: Graphics) {
@@ -312,7 +359,7 @@ class GraphCanvas : JComponent() {
             for (edge in layout.edges) {
                 if (!isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = false)
             }
-            if (selected != null || selectedRow != null) {
+            if (group.isNotEmpty() || selectedRow != null) {
                 for (edge in layout.edges) {
                     if (isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = true)
                 }
@@ -331,15 +378,15 @@ class GraphCanvas : JComponent() {
         }
     }
 
-    /** An arrow of the selection: the selected row's own, or any from or into the selected card. */
+    /** An arrow of the selection: the selected row's own, or any from or into a selected card. */
     private fun isHighlighted(edge: Edge): Boolean {
         selectedRow?.let { return edge.row === it }
-        val selected = selected ?: return false
-        return edge.from.key == selected || edge.to.key == selected
+        // Asked of every edge on every paint: nothing selected — the usual case — costs no hashing.
+        return group.isNotEmpty() && (edge.from.placeKey in group || edge.to.placeKey in group)
     }
 
-    /** Ringed: the selected card, or where the selected row points. */
-    private fun isRinged(box: Box): Boolean = box.key == (selected ?: selectedRow?.identity)
+    /** Ringed: a selected card, or where the selected row points. */
+    private fun isRinged(box: Box): Boolean = group.isNotEmpty() && box.placeKey in group || box.key == selectedRow?.identity
 
     /**
      * Highlighted, an arrow gets the same focus-colored outline a selected card does: a wide halo
@@ -443,8 +490,8 @@ class GraphCanvas : JComponent() {
         val composite = g.composite
         if (row.change == Change.REMOVED) g.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, REMOVED_ALPHA)
         val palette = CardStyle.palette(row.kind)
-        // The selected row itself; with a card selected, every row pointing at it.
-        if (row === selectedRow || row.identity != null && row.identity == selected) {
+        // The selected row itself; with cards selected, every row pointing at one of them.
+        if (row === selectedRow || row.identity != null && row.identity in groupKeys) {
             g.color = CardStyle.rowSelection
             g.fillRoundRect(x - m.rowInset, y, row.width + 2 * m.rowInset, m.rowHeight, m.bar * 2, m.bar * 2)
         }
@@ -494,8 +541,15 @@ private const val ROOM = 400
 /** A row by where it sits: the key of its card and its index among the card's rows. */
 private data class RowAt(val box: Any, val index: Int)
 
-/** A drag in progress: the card, where in it the mouse grabbed it, and where the press was. */
-private class Drag(val box: Box, val dx: Int, val dy: Int, val origin: Point) {
+/**
+ * A drag in progress: the cards it moves and where each started, the press in layout units and on
+ * screen ([origin]), and the card a plain click inside a group narrows the selection to.
+ */
+private class Drag(val members: List<Box>, val starts: List<Point>, val press: Point, val origin: Point, val collapseTo: Any?) {
     var moving = false
+
+    /** The group's top-left corner: how far it may go up and left. */
+    val minX = starts.minOf { it.x }
+    val minY = starts.minOf { it.y }
 }
 

@@ -372,7 +372,7 @@ internal class CanvasLayout(
     fun hit(point: Point): Box? = boxList.lastOrNull { it.rect.contains(point) }
 
     /** The object's own card when there is one, else a root card showing it. */
-    fun rectOf(identity: ObjectIdentity): Rectangle? = boxList.lastOrNull { it.identity == identity }?.rect
+    fun boxOf(identity: ObjectIdentity): Box? = boxList.lastOrNull { it.identity == identity }
 
     /** On top of every other card — the one being dragged must never slide under the rest. */
     fun raise(box: Box) {
@@ -556,15 +556,16 @@ private fun rowName(slot: CanvasSlot, indexed: Boolean): String =
 
 /** A pointer shows the address it holds; so does an object with no text of its own. Anything else, its value. */
 private fun shownValue(slot: CanvasSlot): String {
-    val address = slot.identity?.let { "#${it.id}" }
+    val address = slot.identity?.label
     val value = slot.value.trim()
     return if (address != null && (slot.target >= 0 || value.isEmpty())) address else value
 }
 
 private fun faceOf(slot: CanvasSlot): Face {
     val value = shownValue(slot)
-    // A plain object value (a String) keeps its own address in the corner; where the value already is the address, it isn't repeated.
-    val address = slot.identity?.let { "#${it.id}" }.takeIf { it != value }.orEmpty()
+    // The corner: where the value itself lives (native `&x`), else a plain object value's (a String's) own
+    // address — never repeating the value when that already is the address.
+    val address = (slot.address ?: slot.identity?.label).takeIf { it != value }.orEmpty()
     return Face(
         name = slot.name, type = shortType(slot.identity?.typeName ?: slot.type), value = value, address = address,
         kind = slot.kind, change = slot.change, reference = slot.target >= 0, expandable = false,
@@ -576,7 +577,7 @@ private fun faceOf(obj: CanvasObject, expandable: Boolean): Face {
     // A plain object has no value text of its own (a collection has `size = 3`): its class name stands in.
     return Face(
         name = "", type = type, value = obj.value.trim().ifEmpty { type },
-        address = "#${obj.identity.id}", kind = obj.kind, change = obj.change, reference = false, expandable = expandable,
+        address = obj.identity.label, kind = obj.kind, change = obj.change, reference = false, expandable = expandable,
     )
 }
 
@@ -584,7 +585,7 @@ private fun tooltipOf(slot: CanvasSlot): String =
     listOfNotNull(slot.name, slot.identity?.typeName ?: slot.type, shownValue(slot).ifEmpty { null }).joinToString("  ·  ")
 
 private fun tooltipOf(obj: CanvasObject): String =
-    listOfNotNull(obj.identity.typeName, obj.value.trim().ifEmpty { null }, "#${obj.identity.id}").joinToString("  ·  ")
+    listOfNotNull(obj.identity.typeName, obj.value.trim().ifEmpty { null }, obj.identity.label).joinToString("  ·  ")
 
 /** `java.util.ArrayList@1508` → `ArrayList`: the id is on the card already, the package is noise. */
 private fun shortType(type: String?): String = type?.substringBefore('@')?.substringAfterLast('.').orEmpty()

@@ -18,6 +18,8 @@ data class VariableSnapshot(
     /** The object was already shown above — this row only points at it instead of repeating it. */
     val backReference: Boolean = false,
     val kind: ValueKind = ValueKind.OTHER,
+    /** Where the value itself lives (native: `&x`), for display; roots only, null where unknown or no such concept. */
+    val address: String? = null,
 )
 
 /** [REMOVED] rows carry the last value seen before the variable, field or element disappeared. */

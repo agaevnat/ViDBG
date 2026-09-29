@@ -240,7 +240,7 @@ class ViDbgState(private val project: Project) {
                 }
             }
         }
-        frame.frame.collectVariables(enricher) { join.put(0, it) }
+        frame.frame.collectVariables(enricher, withAddresses = true) { join.put(0, it) }
         globalsOf(frame.frame, pause, source) { join.put(1, it) }
     }
 

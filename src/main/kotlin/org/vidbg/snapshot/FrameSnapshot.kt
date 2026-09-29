@@ -33,10 +33,10 @@ class Resolved(val snapshot: VariableSnapshot, val xValue: XValue?)
  * Children of a container (a frame's locals, an object's fields), pulled lazily on demand — same
  * expand model real debuggers use. Also expands any groups the debugger attaches (e.g. Java's
  * "Static" group for the current frame's class), flattened in with [VariableSnapshot.scope] set to
- * the group name.
+ * the group name. [withAddresses]: roots (a frame's locals) — see [ValueEnricher.identitiesOf].
  */
-fun XValueContainer.collectVariables(enricher: ValueEnricher?, onDone: (List<Resolved>) -> Unit) {
-    collectScoped(enricher, scope = null, onDone)
+fun XValueContainer.collectVariables(enricher: ValueEnricher?, withAddresses: Boolean = false, onDone: (List<Resolved>) -> Unit) {
+    collectScoped(enricher, scope = null, withAddresses, onDone)
 }
 
 /**
@@ -62,7 +62,7 @@ fun XStackFrame.collectGlobals(
     }
 
     val join = Join<Pair<String, XValue>?>(pending.size) { evaluated ->
-        resolveValues(evaluated.filterNotNull(), enricher, "Globals") { fresh ->
+        resolveValues(evaluated.filterNotNull(), enricher, "Globals", withAddresses = true) { fresh ->
             val freshByName = fresh.associateBy { it.snapshot.name }
             for (declaration in pending) {
                 if (declaration.isConstant) freshByName[declaration.displayName]?.let { constants[declaration.key] = it.snapshot }
@@ -86,7 +86,12 @@ fun XStackFrame.collectGlobals(
  * batch never comes: the platform stops at its child limit with [XCompositeNode.tooManyChildren]
  * and waits for a "load more" click, so that counts as the end too.
  */
-private fun XValueContainer.collectScoped(enricher: ValueEnricher?, scope: String?, onDone: (List<Resolved>) -> Unit) {
+private fun XValueContainer.collectScoped(
+    enricher: ValueEnricher?,
+    scope: String?,
+    withAddresses: Boolean,
+    onDone: (List<Resolved>) -> Unit,
+) {
     val allEntries = mutableListOf<Pair<String, XValue>>()
     val allGroups = mutableListOf<XValueGroup>()
     val finished = AtomicBoolean()
@@ -96,9 +101,9 @@ private fun XValueContainer.collectScoped(enricher: ValueEnricher?, scope: Strin
         // Slot 0 is this container's own entries, then one slot per group — fixed order,
         // whatever order the async parts actually finish in.
         val join = Join<List<Resolved>>(1 + allGroups.size) { onDone(it.flatten()) }
-        resolveValues(allEntries.toList(), enricher, scope) { join.put(0, it) }
+        resolveValues(allEntries.toList(), enricher, scope, withAddresses) { join.put(0, it) }
         allGroups.toList().forEachIndexed { index, group ->
-            group.collectScoped(enricher, group.name) { join.put(index + 1, it) }
+            group.collectScoped(enricher, group.name, withAddresses) { join.put(index + 1, it) }
         }
     }
 
@@ -145,9 +150,20 @@ private fun resolveValues(
     entries: List<Pair<String, XValue>>,
     enricher: ValueEnricher?,
     scope: String?,
+    withAddresses: Boolean,
     onDone: (List<Resolved>) -> Unit,
 ) {
-    val join = Join<Resolved>(entries.size, onDone)
+    val join = Join<Resolved>(entries.size) { resolved ->
+        if (enricher == null) return@Join onDone(resolved)
+        enricher.identitiesOf(entries.map { it.second }, withAddresses) { identities, addresses ->
+            onDone(resolved.mapIndexed { i, it ->
+                val identity = identities[i]
+                val address = addresses?.get(i)
+                if (identity == null && address == null) it
+                else Resolved(it.snapshot.copy(identity = identity, address = address), it.xValue)
+            })
+        }
+    }
     val placeholder = XDebuggerUIConstants.getCollectingDataMessage()
 
     entries.forEachIndexed { index, (name, xValue) ->
@@ -156,7 +172,7 @@ private fun resolveValues(
 
         fun resolved(type: String?, value: String) = Resolved(
             VariableSnapshot(
-                name, type ?: enricher?.typeOf(xValue), value, scope, enricher?.identityOf(xValue),
+                name, type ?: enricher?.typeOf(xValue), value, scope, identity = null,
                 kind = enricher?.kindOf(xValue) ?: ValueKind.OTHER,
             ),
             xValue,

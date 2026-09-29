@@ -14,11 +14,17 @@ import com.intellij.xdebugger.frame.XValue
  * [anchor] keeps [id] stable while this identity is held. On the JVM it's the JDI mirror: JDI
  * only disposes an object id once its mirror is garbage collected on the debugger side, so
  * holding the mirror gives the same object the same id across pauses. Not part of equality.
+ * [label] is how the id is shown: the JVM's object id, or a native address in hex.
  */
-class ObjectIdentity(val id: Long, val typeName: String, @Suppress("unused") private val anchor: Any? = null) {
+class ObjectIdentity(
+    val id: Long,
+    val typeName: String,
+    @Suppress("unused") private val anchor: Any? = null,
+    val label: String = "#$id",
+) {
     override fun equals(other: Any?): Boolean = other is ObjectIdentity && other.id == id && other.typeName == typeName
     override fun hashCode(): Int = 31 * id.hashCode() + typeName.hashCode()
-    override fun toString(): String = "#$id"
+    override fun toString(): String = label
 }
 
 /** What a value is — for how it's drawn, not its exact type. A reference has the kind of the object it references. */
@@ -59,6 +65,19 @@ data class GlobalDeclaration(val expression: String, val displayName: String, va
 interface ValueEnricher {
     fun isApplicable(process: XDebugProcess): Boolean
     fun identityOf(value: XValue): ObjectIdentity?
+
+    /**
+     * [identityOf] for a whole batch (one container's children), [onDone] once, on any thread. With
+     * [withAddresses], also each value's own location as shown (native: `&x`), or a null list where
+     * the debugger has no such concept (the JVM). Only asked for roots: a card's corner shows it, a
+     * row doesn't. The default asks each value; a debugger where finding an identity costs a round
+     * trip (native: evaluating `&x`) overrides this to make the whole batch one trip.
+     */
+    fun identitiesOf(
+        values: List<XValue>,
+        withAddresses: Boolean,
+        onDone: (identities: List<ObjectIdentity?>, addresses: List<String?>?) -> Unit,
+    ) = onDone(values.map(::identityOf), null)
 
     /** Declared type when the platform's own presentation omits it (e.g. primitives, String). */
     fun typeOf(value: XValue): String? = null
