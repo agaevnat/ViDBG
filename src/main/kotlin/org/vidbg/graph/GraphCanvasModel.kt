@@ -32,6 +32,10 @@ class CanvasSlot(
     val target: Int,
     /** Where the value itself lives (native: `&x`) — roots only. */
     val address: String? = null,
+    /** An element that is a key–value entry, shown in its container's row: the key; the rest of the slot is the value. */
+    val key: String? = null,
+    /** Like [target], for a [key] that is a pointer: its own arrow. */
+    val keyTarget: Int = -1,
 )
 
 /**
@@ -104,6 +108,19 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
         val diff = node.diff
         val fields = ArrayList<CanvasSlot>(node.fields.size)
         node.fields.forEachIndexed { fieldIndex, field ->
+            val entry = field.target?.let(nodes::get)?.takeIf { it.lastReadPause == pauseNo && it.isEntry() }
+            if (entry != null) {
+                // Inline, not a card of its own: `[0]  1 → value`, the value's arrow leaving this row.
+                val (key, value) = entry.fields
+                val keyTarget = reach(key.target, key.value, key.kind, parent.column + 1, fromCard = -1, fromObject = index)
+                val target = reach(value.target, value.value, value.kind, parent.column + 1, fromCard = -1, fromObject = index)
+                val change = diff?.changeAt(fieldIndex) ?: Change.CHANGED.takeIf { entry.diff != null }
+                fields += CanvasSlot(
+                    field.name, value.type, value.value, value.kind, change, value.target, target,
+                    key = key.value, keyTarget = keyTarget,
+                )
+                return@forEachIndexed
+            }
             val target = reach(field.target, field.value, field.kind, parent.column + 1, fromCard = -1, fromObject = index)
             fields += CanvasSlot(field.name, field.type, field.value, field.kind, diff?.changeAt(fieldIndex), field.target, target)
         }
@@ -113,6 +130,12 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
     }
     return CanvasModel(canvasSections, objects, sceneKey)
 }
+
+/**
+ * A key–value entry of a map as the debugger lists it: an element that is just `first` and
+ * `second` (C++ `std::pair`, what a map's pretty printer yields). Shown inside its map's row.
+ */
+private fun GraphNode.isEntry(): Boolean = fields.size == 2 && fields[0].name == "first" && fields[1].name == "second"
 
 /** How debuggers name elements: `0`, `1`, … (JVM arrays and collections), or `[0]`. */
 private fun String.isIndex(): Boolean = isNotEmpty() && (all(Char::isDigit) || startsWith('['))

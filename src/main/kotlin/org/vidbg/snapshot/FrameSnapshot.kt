@@ -36,7 +36,7 @@ class Resolved(val snapshot: VariableSnapshot, val xValue: XValue?)
  * the group name. [withAddresses]: roots (a frame's locals) — see [ValueEnricher.identitiesOf].
  */
 fun XValueContainer.collectVariables(enricher: ValueEnricher?, withAddresses: Boolean = false, onDone: (List<Resolved>) -> Unit) {
-    collectScoped(enricher, scope = null, withAddresses, onDone)
+    collectScoped(enricher, scope = null, parent = this as? XValue, withAddresses, onDone)
 }
 
 /**
@@ -62,7 +62,7 @@ fun XStackFrame.collectGlobals(
     }
 
     val join = Join<Pair<String, XValue>?>(pending.size) { evaluated ->
-        resolveValues(evaluated.filterNotNull(), enricher, "Globals", withAddresses = true) { fresh ->
+        resolveValues(evaluated.filterNotNull(), enricher, "Globals", parent = null, withAddresses = true) { fresh ->
             val freshByName = fresh.associateBy { it.snapshot.name }
             for (declaration in pending) {
                 if (declaration.isConstant) freshByName[declaration.displayName]?.let { constants[declaration.key] = it.snapshot }
@@ -89,6 +89,7 @@ fun XStackFrame.collectGlobals(
 private fun XValueContainer.collectScoped(
     enricher: ValueEnricher?,
     scope: String?,
+    parent: XValue?,
     withAddresses: Boolean,
     onDone: (List<Resolved>) -> Unit,
 ) {
@@ -101,9 +102,10 @@ private fun XValueContainer.collectScoped(
         // Slot 0 is this container's own entries, then one slot per group — fixed order,
         // whatever order the async parts actually finish in.
         val join = Join<List<Resolved>>(1 + allGroups.size) { onDone(it.flatten()) }
-        resolveValues(allEntries.toList(), enricher, scope, withAddresses) { join.put(0, it) }
+        resolveValues(allEntries.toList(), enricher, scope, parent, withAddresses) { join.put(0, it) }
         allGroups.toList().forEachIndexed { index, group ->
-            group.collectScoped(enricher, group.name, withAddresses) { join.put(index + 1, it) }
+            // A group is only a heading: its values are still the parent's.
+            group.collectScoped(enricher, group.name, parent, withAddresses) { join.put(index + 1, it) }
         }
     }
 
@@ -150,12 +152,13 @@ private fun resolveValues(
     entries: List<Pair<String, XValue>>,
     enricher: ValueEnricher?,
     scope: String?,
+    parent: XValue?,
     withAddresses: Boolean,
     onDone: (List<Resolved>) -> Unit,
 ) {
     val join = Join<Resolved>(entries.size) { resolved ->
         if (enricher == null) return@Join onDone(resolved)
-        enricher.identitiesOf(entries.map { it.second }, withAddresses) { identities, addresses ->
+        enricher.identitiesOf(entries.map { it.second }, parent, withAddresses) { identities, addresses ->
             onDone(resolved.mapIndexed { i, it ->
                 val identity = identities[i]
                 val address = addresses?.get(i)
@@ -169,12 +172,12 @@ private fun resolveValues(
     entries.forEachIndexed { index, (name, xValue) ->
         val settled = AtomicBoolean()
         var fallbackScheduled = false
+        // Asked once, whichever needs it first — the presentation (is it text?) or the snapshot. Its
+        // type never changes between a value's reports, and on the JVM each ask is a JDI call.
+        val kind by lazy { enricher?.kindOf(xValue) ?: ValueKind.OTHER }
 
         fun resolved(type: String?, value: String) = Resolved(
-            VariableSnapshot(
-                name, type ?: enricher?.typeOf(xValue), value, scope, identity = null,
-                kind = enricher?.kindOf(xValue) ?: ValueKind.OTHER,
-            ),
+            VariableSnapshot(name, type ?: enricher?.typeOf(xValue), value, scope, identity = null, kind = kind),
             xValue,
         )
 
@@ -199,18 +202,24 @@ private fun resolveValues(
 
             override fun setPresentation(icon: Icon?, presentation: XValuePresentation, hasChildren: Boolean) {
                 val text = StringBuilder()
+                // A text value's own string, apart from whatever surrounds it (a C string's pointer: `0x7ff… "world"`).
+                val string = StringBuilder()
                 presentation.renderValue(object : XValuePresentation.XValueTextRenderer {
                     override fun renderValue(value: String) { text.append(value) }
-                    override fun renderStringValue(value: String) { text.append(value) }
+                    override fun renderStringValue(value: String) { text.append(value); string.append(value) }
                     override fun renderNumericValue(value: String) { text.append(value) }
                     override fun renderKeywordValue(value: String) { text.append(value) }
                     override fun renderValue(value: String, key: TextAttributesKey) { text.append(value) }
-                    override fun renderStringValue(value: String, additionalSpecialCharsToHighlight: String?, maxLength: Int) { text.append(value) }
+                    override fun renderStringValue(value: String, additionalSpecialCharsToHighlight: String?, maxLength: Int) {
+                        text.append(value)
+                        string.append(value)
+                    }
                     override fun renderComment(comment: String) = Unit
                     override fun renderSpecialSymbol(symbol: String) { text.append(symbol) }
                     override fun renderError(error: String) { text.append(error) }
                 })
-                put(presentation.type, text.toString())
+                val isText = string.isNotEmpty() && kind == ValueKind.TEXT
+                put(presentation.type, if (isText) string.toString() else text.toString())
             }
 
             override fun setFullValueEvaluator(fullValueEvaluator: XFullValueEvaluator) = Unit

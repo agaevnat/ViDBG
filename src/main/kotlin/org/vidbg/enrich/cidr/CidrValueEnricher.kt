@@ -11,6 +11,8 @@ import com.jetbrains.cidr.execution.debugger.evaluation.CidrPhysicalValue
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.enrich.ValueKind
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The native debugger (CLion, RustRover: C, C++, Rust over GDB/LLDB). An object's identity is
@@ -28,12 +30,20 @@ class CidrValueEnricher : ValueEnricher {
      * class without one), so it's found as `&(expr)`; with [withAddresses], so is every other value,
      * for its own location. All of the batch's in one command, and as few evaluations as can be
      * trusted: a frame's locals from [rootAddresses], elements of an array from [elementAddresses].
+     *
+     * A made-up value — a child of a pretty-printed one ([LLValueData.isSynthetic] marks the
+     * printed value, not its children), like a map's `m[0]`, or anything below such a child — is
+     * never evaluated: its expression isn't real C++, and evaluating it could run code in the
+     * program (a map's operator[] inserts the key). It has no address to show; an object gets
+     * [syntheticIdentity]. A pointer among them still points for free.
      */
     override fun identitiesOf(
         values: List<XValue>,
+        parent: XValue?,
         withAddresses: Boolean,
         onDone: (identities: List<ObjectIdentity?>, addresses: List<String?>?) -> Unit,
     ) {
+        val madeUp = (parent as? CidrPhysicalValue)?.let { it.getUserData(MADE_UP) == true || it.preparedData()?.isSynthetic == true } == true
         val identities = arrayOfNulls<ObjectIdentity>(values.size)
         val addresses = if (withAddresses) arrayOfNulls<String>(values.size) else null
         val lookups = ArrayList<Int>()
@@ -49,6 +59,12 @@ class CidrValueEnricher : ValueEnricher {
                 }
             } else {
                 isObject[i] = data.mayHaveChildren()
+            }
+            if (madeUp) {
+                // Passed down: its own children are read with it as their parent.
+                physical.putUserData(MADE_UP, true)
+                if (isObject[i]) identities[i] = syntheticIdentity(physical.process, physical.getEvaluationExpression(false), ownType(type))
+                return@forEachIndexed
             }
             if (withAddresses || isObject[i]) lookups += i
         }
@@ -148,12 +164,16 @@ class CidrValueEnricher : ValueEnricher {
         return when {
             data?.isPointer == true || type.endsWith('*') ->
                 if (data?.isNullPointer == true) ValueKind.NULL else pointerKind(type)
+            isString(type) -> ValueKind.TEXT
             type.endsWith(']') -> ValueKind.ARRAY
             v.typeClass == TypeClass.CLASS_STRUCT || data?.mayHaveChildren() == true -> ValueKind.OBJECT
             data == null && v.typeClass != TypeClass.BUILTIN -> ValueKind.OTHER
             else -> builtinKind(type)
         }
     }
+
+    /** A string's children are its buffer and length: implementation, not structure. */
+    override fun isOpaque(value: XValue): Boolean = value is CidrPhysicalValue && isString(value.getVar().type)
 
     /** A frame of a thread, by what the debugger tells of it: its depth and function. */
     private data class FrameKey(val threadId: Long, val index: Int, val function: String?)
@@ -187,8 +207,36 @@ class CidrValueEnricher : ValueEnricher {
 
         fun identity(address: Long, type: String) = ObjectIdentity(address, type, label = hex(address))
 
-        /** `const struct Node` and `Node` are one type for matching a pointer with its target. */
-        fun ownType(type: String): String = type.trim().removePrefix("const ").removePrefix("struct ").trim()
+        /** On a value: its expression is made up (see [identitiesOf]). Lives and dies with the value — one pause. */
+        val MADE_UP = Key.create<Boolean>("vidbg.madeUp")
+
+        /**
+         * Made-up values' identities: same expression and type, same id, pause after pause.
+         * Negative — no user-space address is — so never one of a real object's.
+         */
+        val SYNTHETIC_IDS = Key.create<ConcurrentHashMap<String, Long>>("vidbg.syntheticIds")
+        val NEXT_SYNTHETIC_ID = AtomicLong()
+
+        /** Per debug process, like [frameCache]; asked on any thread. No address to show: the label stays empty. */
+        fun syntheticIdentity(process: CidrDebugProcess, expression: String, type: String): ObjectIdentity {
+            val ids = process.putUserDataIfAbsent(SYNTHETIC_IDS, ConcurrentHashMap())
+            return ObjectIdentity(ids.computeIfAbsent("$type|$expression") { NEXT_SYNTHETIC_ID.decrementAndGet() }, type, label = "")
+        }
+
+        /** `const struct Node`, `Node &` and `Node` are one type for matching a pointer or reference with its target. */
+        fun ownType(type: String): String =
+            type.trim().removePrefix("const ").removePrefix("struct ").removeSuffix("&").removeSuffix("&").trim()
+
+        /** C++ and Rust strings — shown as their text, never as the buffer behind it. */
+        fun isString(type: String): Boolean = ownType(type).let {
+            it in STRING_TYPES || it.startsWith("std::basic_string") || it.startsWith("std::__cxx11::basic_string") ||
+                it.startsWith("std::basic_string_view")
+        }
+
+        val STRING_TYPES = setOf(
+            "std::string", "std::wstring", "std::u8string", "std::u16string", "std::u32string",
+            "std::string_view", "std::wstring_view", "alloc::string::String", "&str", "str",
+        )
 
         fun pointeeType(pointer: String): String = ownType(pointer.trim().removeSuffix("*"))
 

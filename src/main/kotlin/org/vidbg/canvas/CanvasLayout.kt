@@ -163,6 +163,8 @@ internal class Row(
     val identity: ObjectIdentity?,
     val target: Int,
     val tooltip: String,
+    /** A map entry's pointer key: its arrow, which leaves by the card's left side. */
+    val keyTarget: Int = -1,
 )
 
 /**
@@ -241,8 +243,11 @@ internal class Box(
  * leaves sideways, level with itself. Cards that overlap — or a self reference — get a loop out
  * to the right instead. The gradient picks up where the source's color ends and runs into where
  * the target's begins; the arrowhead follows the final tangent.
+ *
+ * [fromLeft]: a map entry's key, whose row also has its value's arrow on the right — it leaves by
+ * the left side instead, looping out left and into the target's left side unless that lies left.
  */
-internal class Edge(val from: Box, val to: Box, val row: Row?, m: Metrics) {
+internal class Edge(val from: Box, val to: Box, val row: Row?, m: Metrics, private val fromLeft: Boolean = false) {
     val curve = Path2D.Float()
     val head = Path2D.Float()
     val headColor: Color = CardStyle.palette(to.face.kind).start
@@ -282,6 +287,23 @@ internal class Edge(val from: Box, val to: Box, val row: Row?, m: Metrics) {
         val c2x: Float
         val c2y: Float
         when {
+            fromLeft && rowY != null -> {
+                sx = a.x.toFloat()
+                sy = rowY
+                ey = entryY
+                if (b.maxX < a.x) {
+                    ex = b.maxX.toFloat()
+                    val half = (sx - ex) / 2
+                    c1x = sx - half
+                    c2x = ex + half
+                } else {
+                    ex = b.x.toFloat()
+                    c1x = min(sx, ex) - m.columnGap * 0.8f
+                    c2x = c1x
+                }
+                c1y = sy
+                c2y = ey
+            }
             b.x > a.maxX || b.maxX < a.x -> {
                 val right = b.x > a.maxX
                 sx = (if (right) a.maxX else a.x.toDouble()).toFloat()
@@ -457,7 +479,7 @@ internal class CanvasLayout(
                     cardHomes[obj.fromCard].let { it.y + it.height / 2 }
                 } else {
                     val parentHome = objectHomes[obj.fromObject]
-                    val row = objectBoxes[obj.fromObject].rows.firstOrNull { it.target == index }
+                    val row = objectBoxes[obj.fromObject].rows.firstOrNull { it.target == index || it.keyTarget == index }
                     if (row != null) parentHome.y + row.y + m.rowHeight / 2 else parentHome.y + m.cardHeight / 2
                 }
                 val top = max(cursor[obj.column], alignY - m.cardHeight / 2)
@@ -473,8 +495,8 @@ internal class CanvasLayout(
             }
 
             val edges = ArrayList<Edge>()
-            fun connect(from: Box, to: Box, row: Row?) {
-                val edge = Edge(from, to, row, m)
+            fun connect(from: Box, to: Box, row: Row?, fromLeft: Boolean = false) {
+                val edge = Edge(from, to, row, m, fromLeft)
                 edges += edge
                 from.edges += edge
                 if (to !== from) to.edges += edge
@@ -483,10 +505,18 @@ internal class CanvasLayout(
             model.objects.forEachIndexed { index, obj ->
                 val box = objectBoxes[index]
                 if (box.expanded) {
-                    for (row in box.rows) if (row.target >= 0) connect(box, objectBoxes[row.target], row)
+                    for (row in box.rows) {
+                        if (row.target >= 0) connect(box, objectBoxes[row.target], row)
+                        if (row.keyTarget >= 0) connect(box, objectBoxes[row.keyTarget], row, fromLeft = true)
+                    }
                 } else {
-                    // Collapsed: one arrow per object its hidden fields point to, from the card itself.
-                    for (target in obj.fields.mapTo(LinkedHashSet()) { it.target }) if (target >= 0) connect(box, objectBoxes[target], null)
+                    // Collapsed: one arrow per object its hidden fields (and keys) point to, from the card itself.
+                    val targets = LinkedHashSet<Int>()
+                    for (field in obj.fields) {
+                        targets += field.target
+                        targets += field.keyTarget
+                    }
+                    for (target in targets) if (target >= 0) connect(box, objectBoxes[target], null)
                 }
             }
 
@@ -505,7 +535,7 @@ internal class CanvasLayout(
          * element: name, value, type.
          */
         private fun bodyOf(obj: CanvasObject, headerWidth: Int, m: Metrics): Body =
-            if (obj.indexed && obj.fields.none { it.target >= 0 }) gridBody(obj.fields, headerWidth, m) else listBody(obj.fields, obj.indexed, headerWidth, m)
+            if (obj.indexed && obj.fields.none { it.target >= 0 || it.keyTarget >= 0 }) gridBody(obj.fields, headerWidth, m) else listBody(obj.fields, obj.indexed, headerWidth, m)
 
         private fun listBody(fields: List<CanvasSlot>, indexed: Boolean, headerWidth: Int, m: Metrics): Body {
             val names = fields.map { rowName(it, indexed) }
@@ -523,7 +553,7 @@ internal class CanvasLayout(
                 Row(
                     index, m.pad, m.cardHeight + m.bodyPad + index * m.rowHeight, inner,
                     ellipsize(names[index], nameColumn, m.nameMetrics), ellipsize(values[index], valueRoom, m.rowMetrics), type,
-                    valueX, typeWidth, field.kind, field.change, field.identity, field.target, tooltipOf(field),
+                    valueX, typeWidth, field.kind, field.change, field.identity, field.target, tooltipOf(field), field.keyTarget,
                 )
             }
             return Body(rows, width, 2 * m.bodyPad + fields.size * m.rowHeight)
@@ -554,11 +584,15 @@ internal class CanvasLayout(
 private fun rowName(slot: CanvasSlot, indexed: Boolean): String =
     if (indexed && slot.name.all(Char::isDigit)) "[${slot.name}]" else slot.name
 
-/** A pointer shows the address it holds; so does an object with no text of its own. Anything else, its value. */
+/**
+ * A pointer shows the address it holds; so does an object with no text of its own. Anything else,
+ * its value. A map entry leads with its key.
+ */
 private fun shownValue(slot: CanvasSlot): String {
     val address = slot.identity?.label
     val value = slot.value.trim()
-    return if (address != null && (slot.target >= 0 || value.isEmpty())) address else value
+    val shown = if (address != null && (slot.target >= 0 || value.isEmpty())) address else value
+    return slot.key?.let { "${it.trim()} → $shown" } ?: shown
 }
 
 private fun faceOf(slot: CanvasSlot): Face {
@@ -585,7 +619,7 @@ private fun tooltipOf(slot: CanvasSlot): String =
     listOfNotNull(slot.name, slot.identity?.typeName ?: slot.type, shownValue(slot).ifEmpty { null }).joinToString("  ·  ")
 
 private fun tooltipOf(obj: CanvasObject): String =
-    listOfNotNull(obj.identity.typeName, obj.value.trim().ifEmpty { null }, obj.identity.label).joinToString("  ·  ")
+    listOfNotNull(obj.identity.typeName, obj.value.trim().ifEmpty { null }, obj.identity.label.ifEmpty { null }).joinToString("  ·  ")
 
 /** `java.util.ArrayList@1508` → `ArrayList`: the id is on the card already, the package is noise. */
 private fun shortType(type: String?): String = type?.substringBefore('@')?.substringAfterLast('.').orEmpty()

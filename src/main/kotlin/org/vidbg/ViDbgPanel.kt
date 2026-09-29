@@ -152,7 +152,7 @@ class ViDbgPanel : JPanel(BorderLayout()) {
             val indent = "    ".repeat(depth)
             val scopePrefix = scope?.let { "[$it] " }.orEmpty()
             val typePrefix = type?.let { "$it " }.orEmpty()
-            val identitySuffix = identity?.let { " [${it.label}]" }.orEmpty()
+            val identitySuffix = identity?.label?.takeIf { it.isNotEmpty() }?.let { " [$it]" }.orEmpty()
             val body = when {
                 backReference -> "$name1 → ${identity?.label}"
                 value.isEmpty() -> "$typePrefix$name1$identitySuffix"

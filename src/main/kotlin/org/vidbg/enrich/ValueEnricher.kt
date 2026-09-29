@@ -67,7 +67,8 @@ interface ValueEnricher {
     fun identityOf(value: XValue): ObjectIdentity?
 
     /**
-     * [identityOf] for a whole batch (one container's children), [onDone] once, on any thread. With
+     * [identityOf] for a whole batch (one container's children), [onDone] once, on any thread.
+     * [parent]: the value whose children these are; null for a frame's locals or globals. With
      * [withAddresses], also each value's own location as shown (native: `&x`), or a null list where
      * the debugger has no such concept (the JVM). Only asked for roots: a card's corner shows it, a
      * row doesn't. The default asks each value; a debugger where finding an identity costs a round
@@ -75,6 +76,7 @@ interface ValueEnricher {
      */
     fun identitiesOf(
         values: List<XValue>,
+        parent: XValue?,
         withAddresses: Boolean,
         onDone: (identities: List<ObjectIdentity?>, addresses: List<String?>?) -> Unit,
     ) = onDone(values.map(::identityOf), null)
