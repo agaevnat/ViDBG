@@ -23,6 +23,8 @@ data class VariableSnapshot(
     val address: String? = null,
     /** Roots only: a class's static field or a global, which tints the card. */
     val storage: Storage = Storage.LOCAL,
+    /** Roots only: the variable's own memory (see [org.vidbg.enrich.Located.self]) — what a pointer to it points at. */
+    val self: ObjectIdentity? = null,
 )
 
 /** [REMOVED] rows carry the last value seen before the variable, field or element disappeared. */

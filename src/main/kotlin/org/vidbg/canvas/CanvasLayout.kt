@@ -170,6 +170,8 @@ internal class Row(
     val tooltip: String,
     /** A map entry's pointer key: its arrow, which leaves by the card's left side. */
     val keyTarget: Int = -1,
+    /** Instead of [target]: the root card it points at (see [CanvasSlot.targetCard]). */
+    val targetCard: Int = -1,
 ) {
     /** Its value's kind — or, pointing at a global or static variable, that one's warning colors. */
     val palette: CardStyle.Palette get() = CardStyle.palette(kind, identity?.storage ?: Storage.LOCAL)
@@ -383,7 +385,7 @@ internal class Edge(val from: Box, val to: Box, val row: Row?, m: Metrics, priva
 internal class Title(val text: String, val x: Int, val baseline: Int)
 
 /** A root card's place key: its section and name — stable across pauses, unlike the card object. */
-private data class RootPlace(val section: Int, val name: String)
+internal data class RootPlace(val section: Int, val name: String)
 
 /** An expanded card's body: its rows, and the width and height it needs below the header. */
 private class Body(val rows: List<Row>, val width: Int, val height: Int)
@@ -460,7 +462,8 @@ internal class CanvasLayout(
                     val home = Rectangle(columnX[0], y, face.width(m), m.cardHeight)
                     val placeKey = RootPlace(sectionIndex, card.name)
                     val box = Box(
-                        placed(home, moved[placeKey]), face.fitted(home.width, m), card.identity ?: card, placeKey,
+                        // A plain variable is keyed by its own memory: what pointers to it point at, for highlighting.
+                        placed(home, moved[placeKey]), face.fitted(home.width, m), card.identity ?: card.self ?: card, placeKey,
                         card.identity, tooltipOf(card), expandable = false, expanded = false, rows = emptyList(), m,
                     )
                     cardHomes += home
@@ -509,22 +512,27 @@ internal class CanvasLayout(
                 from.edges += edge
                 if (to !== from) to.edges += edge
             }
-            cards.forEachIndexed { index, card -> if (card.target >= 0) connect(cardBoxes[index], objectBoxes[card.target], null) }
+            cards.forEachIndexed { index, card ->
+                if (card.target >= 0) connect(cardBoxes[index], objectBoxes[card.target], null)
+                if (card.targetCard >= 0) connect(cardBoxes[index], cardBoxes[card.targetCard], null)
+            }
             model.objects.forEachIndexed { index, obj ->
                 val box = objectBoxes[index]
                 if (box.expanded) {
                     for (row in box.rows) {
                         if (row.target >= 0) connect(box, objectBoxes[row.target], row)
                         if (row.keyTarget >= 0) connect(box, objectBoxes[row.keyTarget], row, fromLeft = true)
+                        if (row.targetCard >= 0) connect(box, cardBoxes[row.targetCard], row)
                     }
                 } else {
-                    // Collapsed: one arrow per object its hidden fields (and keys) point to, from the card itself.
-                    val targets = LinkedHashSet<Int>()
+                    // Collapsed: one arrow per object (or root card) its hidden fields and keys point to, from the card itself.
+                    val targets = LinkedHashSet<Box>()
                     for (field in obj.fields) {
-                        targets += field.target
-                        targets += field.keyTarget
+                        if (field.target >= 0) targets += objectBoxes[field.target]
+                        if (field.keyTarget >= 0) targets += objectBoxes[field.keyTarget]
+                        if (field.targetCard >= 0) targets += cardBoxes[field.targetCard]
                     }
-                    for (target in targets) if (target >= 0) connect(box, objectBoxes[target], null)
+                    for (target in targets) connect(box, target, null)
                 }
             }
 
@@ -543,7 +551,7 @@ internal class CanvasLayout(
          * element: name, value, type.
          */
         private fun bodyOf(obj: CanvasObject, headerWidth: Int, m: Metrics): Body =
-            if (obj.indexed && obj.fields.none { it.target >= 0 || it.keyTarget >= 0 }) gridBody(obj.fields, headerWidth, m) else listBody(obj.fields, obj.indexed, headerWidth, m)
+            if (obj.indexed && obj.fields.none { it.target >= 0 || it.keyTarget >= 0 || it.targetCard >= 0 }) gridBody(obj.fields, headerWidth, m) else listBody(obj.fields, obj.indexed, headerWidth, m)
 
         private fun listBody(fields: List<CanvasSlot>, indexed: Boolean, headerWidth: Int, m: Metrics): Body {
             val names = fields.map { rowName(it, indexed) }
@@ -561,7 +569,7 @@ internal class CanvasLayout(
                 Row(
                     index, m.pad, m.cardHeight + m.bodyPad + index * m.rowHeight, inner,
                     ellipsize(names[index], nameColumn, m.nameMetrics), ellipsize(values[index], valueRoom, m.rowMetrics), type,
-                    valueX, typeWidth, field.kind, field.change, field.identity, field.target, tooltipOf(field), field.keyTarget,
+                    valueX, typeWidth, field.kind, field.change, field.identity, field.target, tooltipOf(field), field.keyTarget, field.targetCard,
                 )
             }
             return Body(rows, width, 2 * m.bodyPad + fields.size * m.rowHeight)
@@ -599,7 +607,7 @@ private fun rowName(slot: CanvasSlot, indexed: Boolean): String =
 private fun shownValue(slot: CanvasSlot): String {
     val address = slot.identity?.label
     val value = slot.value.trim()
-    val shown = if (address != null && (slot.target >= 0 || value.isEmpty())) address else value
+    val shown = if (address != null && (slot.target >= 0 || slot.targetCard >= 0 || value.isEmpty())) address else value
     return slot.key?.let { "${it.trim()} → $shown" } ?: shown
 }
 
@@ -610,7 +618,7 @@ private fun faceOf(slot: CanvasSlot): Face {
     val address = (slot.address ?: slot.identity?.label).takeIf { it != value }.orEmpty()
     return Face(
         name = slot.name, type = shortType(slot.identity?.typeName ?: slot.type), value = value, address = address,
-        kind = slot.kind, change = slot.change, reference = slot.target >= 0, expandable = false,
+        kind = slot.kind, change = slot.change, reference = slot.target >= 0 || slot.targetCard >= 0, expandable = false,
         // Its own storage first; else, a pointer to a global or static variable warns like it.
         storage = slot.storage.takeIf { it != Storage.LOCAL } ?: slot.identity?.storage ?: Storage.LOCAL,
     )
@@ -634,7 +642,7 @@ private fun tooltipOf(obj: CanvasObject): String =
     listOfNotNull(obj.identity.typeName, obj.value.trim().ifEmpty { null }, obj.identity.label.ifEmpty { null }).joinToString("  ·  ")
 
 /** `java.util.ArrayList@1508` → `ArrayList`: the id is on the card already, the package is noise. */
-private fun shortType(type: String?): String = type?.substringBefore('@')?.substringAfterLast('.').orEmpty()
+internal fun shortType(type: String?): String = type?.substringBefore('@')?.substringAfterLast('.').orEmpty()
 
 /** Cut to [width] pixels with an ellipsis, measuring char by char — one pass, no repeated full-string measuring. */
 private fun ellipsize(text: String, width: Int, metrics: FontMetrics): String {

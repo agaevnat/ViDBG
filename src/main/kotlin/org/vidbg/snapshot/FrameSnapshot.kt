@@ -166,8 +166,11 @@ private fun resolveValues(
         enricher.locate(entries.map { it.second }, parent, roots) { located ->
             onDone(resolved.mapIndexed { i, it ->
                 val found = located[i]
-                if (found.identity == null && found.address == null && found.storage == Storage.LOCAL) it
-                else Resolved(it.snapshot.copy(identity = found.identity, address = found.address, storage = found.storage), it.xValue)
+                if (found.identity == null && found.address == null && found.storage == Storage.LOCAL && found.self == null) it
+                else Resolved(
+                    it.snapshot.copy(identity = found.identity, address = found.address, storage = found.storage, self = found.self),
+                    it.xValue,
+                )
             })
         }
     }

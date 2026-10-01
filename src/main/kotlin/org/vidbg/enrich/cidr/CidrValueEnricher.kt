@@ -64,7 +64,10 @@ class CidrValueEnricher : ValueEnricher {
         val addresses = arrayOfNulls<Long>(values.size)
         val storages = arrayOfNulls<Storage>(values.size)
         fun done() = onDone(List(values.size) { i ->
-            Located(identities[i], addresses[i]?.takeIf { roots }?.let(::hex), storages[i] ?: Storage.LOCAL)
+            val own = addresses[i]?.takeIf { roots }
+            // Its own memory, typed as a pointer to it would see it: `int* p = &x` finds `x` here.
+            val self = own?.let { address -> (values[i] as? CidrPhysicalValue)?.let { identity(address, ownType(it.getVar().type)) } }
+            Located(identities[i], own?.let(::hex), storages[i] ?: Storage.LOCAL, self)
         })
         val lookups = ArrayList<Int>()
         // Whether the evaluated address also is the value's identity: a struct's, not a pointer's own.
@@ -80,10 +83,11 @@ class CidrValueEnricher : ValueEnricher {
             val type = physical.getVar().type
             if (data.isPointer) {
                 if (!data.isNullPointer && pointerKind(type) == ValueKind.OBJECT) {
-                    objectAt[i] = addressOf(data)
+                    val target = addressOf(data)
+                    objectAt[i] = target
                     objectType[i] = pointeeType(type)
                     // Unnamed for now, so the arrow stays even if naming it fails.
-                    identities[i] = objectAt[i]?.let { identity(it, pointeeType(type)) }
+                    identities[i] = target?.let { identity(it, objectType[i]!!) }
                 }
             } else {
                 isObject[i] = data.mayHaveChildren()
@@ -119,65 +123,123 @@ class CidrValueEnricher : ValueEnricher {
             val static = staticRegions(owner, driver)
             for (i in values.indices) {
                 val at = objectAt[i]
-                if (at != null && static.contains(at)) symbolAt(owner, driver, at, context)?.let { identities[i] = identity(at, objectType[i]!!, it) }
+                if (at != null && static.contains(at)) symbolAt(owner, driver, at, context, objectType[i])?.let { identities[i] = identity(at, objectType[i]!!, it) }
                 if (!roots) continue
                 // A root's own storage: only when the symbol there is the variable itself — a reference's
                 // address is its referent's, which may well be some other global.
                 val own = addresses[i]
-                if (own != null && static.contains(own)) {
-                    val symbol = symbolAt(owner, driver, own, context)
-                    if (symbol?.name == (values[i] as? CidrPhysicalValue)?.getVar()?.name) storages[i] = symbol?.storage
+                val variable = (values[i] as? CidrPhysicalValue)?.getVar()
+                if (own != null && variable != null && static.contains(own)) {
+                    val symbol = symbolAt(owner, driver, own, context, ownType(variable.type))
+                    if (symbol?.name == variable.name) storages[i] = symbol.storage
                 }
             }
         }).whenComplete { _, _ -> done() }
     }
 
     /**
-     * The global or static variable at [address], when it starts there (`info symbol` — GDB's; on
-     * LLDB it fails and nothing is named). Its [Storage] from its name: inside a function
-     * (`bump()::calls`) a static local, drawn as a local; qualified by a type (`Counter::shared`,
-     * `sizeof(Counter)` evaluates) a class's static member; else a global. An address inside a
-     * variable (an element, a field) is its memory too — tinted, but not named after it.
+     * The global or static variable at [address] (`info symbol` — GDB's; on LLDB it fails and
+     * nothing is named), its [Storage] by [storageOf]. Named only when it starts there: an address
+     * inside a variable (an element, a field) is its memory too — tinted, but not named after it.
+     * [type]: what's expected there (a pointer's target type), to recognize the right variable when
+     * GDB names a linker's label instead.
      *
      * A symbol in static memory never moves: asked once per address per debug process.
      */
-    private fun symbolAt(process: CidrDebugProcess, driver: DebuggerDriver, address: Long, context: CidrPhysicalValue): StaticSymbol? {
-        val cache = symbolCache(process)
+    private fun symbolAt(process: CidrDebugProcess, driver: DebuggerDriver, address: Long, context: CidrPhysicalValue, type: String?): StaticSymbol? {
+        val cache = process.cache(SYMBOLS) { HashMap() }
         if (cache.containsKey(address)) return cache[address]
         val answer = runCatching { driver.executeInterpreterCommand("info symbol ${hex(address)}") }.getOrNull()
         val match = answer?.lineSequence()?.firstOrNull()?.trim()?.let(SYMBOL::matchEntire)
-        val symbol = match?.let {
-            val name = it.groupValues[1]
-            val qualifier = name.substringBeforeLast("::", "")
-            val storage = when {
-                '(' in name -> Storage.LOCAL
-                qualifier.isNotEmpty() && isType(process, driver, qualifier, context) -> Storage.STATIC
-                else -> Storage.GLOBAL
-            }
-            val startsHere = it.groupValues[2].isEmpty()
-            StaticSymbol(if (startsHere) name else null, storage)
+        // A linker's label (`__data_start__`) can share the address with the variable GDB should have
+        // named: only a name with debug info is the program's variable. Else one of the project's
+        // own variables of the expected type is found there, if any.
+        var name = match?.groupValues?.get(1)?.takeIf { hasDebugInfo(driver, it, context) }
+        var startsHere = match?.groupValues?.get(2)?.isEmpty() == true
+        if (name == null && type != null) {
+            name = projectVariables(process, driver, type).firstOrNull { variableAddress(process, driver, it, context) == address }
+            startsHere = name != null
+        }
+        val symbol = when {
+            name != null -> StaticSymbol(name.takeIf { startsHere }, storageOf(process, driver, name, context))
+            // Static memory all the same: tinted, unnamed — never named wrongly.
+            match != null -> StaticSymbol(null, Storage.GLOBAL)
+            else -> null
         }
         cache[address] = symbol
         return symbol
     }
 
-    /** Whether [name] is a type (`sizeof` evaluates) rather than a namespace; once per name per debug process. */
+    /**
+     * A variable's [Storage] by its name: inside a function (`bump()::calls`) a static local, drawn
+     * as a local; qualified by a type (`Counter::shared`, `sizeof(Counter)` evaluates) a class's
+     * static member; else (`globalNode`, `nm::rndskf`) a global.
+     */
+    private fun storageOf(process: CidrDebugProcess, driver: DebuggerDriver, name: String, context: CidrPhysicalValue): Storage {
+        val qualifier = name.substringBeforeLast("::", "")
+        return when {
+            '(' in name -> Storage.LOCAL
+            qualifier.isNotEmpty() && isType(process, driver, qualifier, context) -> Storage.STATIC
+            else -> Storage.GLOBAL
+        }
+    }
+
+    /** `&(name)`, once per name per debug process — only ever asked for the project's own variables. */
+    private fun variableAddress(process: CidrDebugProcess, driver: DebuggerDriver, name: String, context: CidrPhysicalValue): Long? =
+        process.cache(VARIABLE_ADDRESSES) { HashMap() }.getOrPut(name) { evaluateAddress(context, driver, name) ?: NO_ADDRESS }.takeIf { it != NO_ADDRESS }
+
+    /**
+     * Whether [name] is a variable with debug info: GDB types a linker's label `<data variable, no
+     * debug info>`. One evaluation, asked once per address (its result is cached with the symbol).
+     */
+    private fun hasDebugInfo(driver: DebuggerDriver, name: String, context: CidrPhysicalValue): Boolean {
+        val type = runCatching { context.createEvaluationContext(driver, null).evaluate("&($name)").type }.getOrNull() ?: return false
+        return "no debug info" !in type
+    }
+
+    /**
+     * The project's own variables of [type] with debug info (`info variables -n -q -t ^type$` —
+     * GDB's; on LLDB none, and nothing gets named), declared in files under the project's root.
+     * Only ever asked when GDB named a linker's label; once per type per debug process. Filtered by
+     * type, as the whole list (every library's debug info) takes a second to print.
+     */
+    private fun projectVariables(process: CidrDebugProcess, driver: DebuggerDriver, type: String): List<String> =
+        process.cache(PROJECT_VARIABLES) { HashMap() }.getOrPut(type) {
+            val root = process.session.project.basePath?.replace('\\', '/') ?: return@getOrPut emptyList()
+            val listing = runCatching { driver.executeInterpreterCommand("info variables -n -q -t ^${gdbRegex(type)}$") }.getOrNull().orEmpty()
+            val names = ArrayList<String>()
+            var inProject = false
+            for (line in listing.lineSequence()) {
+                if (line.startsWith("File ")) {
+                    inProject = line.removePrefix("File ").removeSuffix(":").replace('\\', '/').startsWith(root, ignoreCase = true)
+                    continue
+                }
+                if (inProject) DECLARATION.matchEntire(line.trim())?.let { names += it.groupValues[2] }
+            }
+            names
+        }
+
+    /**
+     * Whether [name] is a type (`sizeof` gives a size) rather than a namespace; once per name per
+     * debug process. A size, not just no exception: a failed evaluation may come back as data.
+     */
     private fun isType(process: CidrDebugProcess, driver: DebuggerDriver, name: String, context: CidrPhysicalValue): Boolean =
-        typeCache(process).getOrPut(name) { runCatching { context.createEvaluationContext(driver, null).evaluateData("sizeof($name)") }.isSuccess }
+        process.cache(TYPES) { HashMap() }.getOrPut(name) {
+            val size = runCatching { context.createEvaluationContext(driver, null).evaluateData("sizeof($name)").value }.getOrNull()
+            size?.trim()?.toLongOrNull()?.let { it > 0 } == true
+        }
 
     /**
      * Where the program's static memory is: every allocated section that isn't code (`.data`,
      * `.bss`, `.rdata`, …) of every loaded module — the debugger's own module list, the same for
      * GDB and LLDB. Read once per debug process; a module loaded later isn't in it.
      */
-    private fun staticRegions(process: CidrDebugProcess, driver: DebuggerDriver): StaticRegions {
-        process.getUserData(STATIC_REGIONS)?.let { return it }
-        val ranges = runCatching { driver.loadedModules }.getOrNull().orEmpty().flatMap { module ->
+    private fun staticRegions(process: CidrDebugProcess, driver: DebuggerDriver): StaticRegions = process.cache(STATIC_REGIONS) {
+        StaticRegions(runCatching { driver.loadedModules }.getOrNull().orEmpty().flatMap { module ->
             runCatching { driver.getModuleSections(module) }.getOrNull().orEmpty()
                 .filter { "ALLOC" in it.flags && "CODE" !in it.flags }
                 .map { it.range.start.unsignedLongValue..it.range.endInclusive.unsignedLongValue }
-        }
-        return StaticRegions(ranges).also { process.putUserData(STATIC_REGIONS, it) }
+        })
     }
 
     /**
@@ -298,13 +360,20 @@ class CidrValueEnricher : ValueEnricher {
         /** The frames a process's locals were last found in; frames not shown for a while give way. */
         const val REMEMBERED_FRAMES = 64
 
+        /**
+         * The caches below, each per debug process — gone with it. Only touched on the debugger's
+         * command thread (but [STATIC_REGIONS], written once there and then only read): no locking.
+         * Inline: each use compiles to the lookup itself — no call, no lambda object.
+         */
+        inline fun <T : Any> CidrDebugProcess.cache(key: Key<T>, create: () -> T): T = getUserData(key) ?: create().also { putUserData(key, it) }
+
         val FRAME_ADDRESSES = Key.create<MutableMap<FrameKey, Map<String, Long>>>("vidbg.frameAddresses")
 
-        /** Per debug process — gone with it. Only touched on the debugger's command thread: no locking. */
-        fun frameCache(process: CidrDebugProcess): MutableMap<FrameKey, Map<String, Long>> =
-            process.getUserData(FRAME_ADDRESSES) ?: object : LinkedHashMap<FrameKey, Map<String, Long>>(16, 0.75f, true) {
+        fun frameCache(process: CidrDebugProcess): MutableMap<FrameKey, Map<String, Long>> = process.cache(FRAME_ADDRESSES) {
+            object : LinkedHashMap<FrameKey, Map<String, Long>>(16, 0.75f, true) {
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FrameKey, Map<String, Long>>) = size > REMEMBERED_FRAMES
-            }.also { process.putUserData(FRAME_ADDRESSES, it) }
+            }
+        }
 
         /** Not a variable name — `$` can't start one: the frame cache's entry for the stack pointer. */
         const val STACK_POINTER = "\$sp"
@@ -312,18 +381,32 @@ class CidrValueEnricher : ValueEnricher {
         /** Written once on the command thread, then read on any: an immutable list. */
         val STATIC_REGIONS = Key.create<StaticRegions>("vidbg.staticRegions")
 
-        /** Command thread only, like the rest below: no locking. A null value: nothing there (a string literal). */
+        /** By address; a null value: nothing there (a string literal). */
         val SYMBOLS = Key.create<HashMap<Long, StaticSymbol?>>("vidbg.symbols")
+
+        /** By qualifier: whether it's a type. */
         val TYPES = Key.create<HashMap<String, Boolean>>("vidbg.types")
 
-        fun symbolCache(process: CidrDebugProcess): HashMap<Long, StaticSymbol?> =
-            process.getUserData(SYMBOLS) ?: HashMap<Long, StaticSymbol?>().also { process.putUserData(SYMBOLS, it) }
+        /** By type: the project's own variables of it. */
+        val PROJECT_VARIABLES = Key.create<HashMap<String, List<String>>>("vidbg.projectVariables")
 
-        fun typeCache(process: CidrDebugProcess): HashMap<String, Boolean> =
-            process.getUserData(TYPES) ?: HashMap<String, Boolean>().also { process.putUserData(TYPES, it) }
+        /** By name; [NO_ADDRESS] when it has none. */
+        val VARIABLE_ADDRESSES = Key.create<HashMap<String, Long>>("vidbg.variableAddresses")
+
+        /** A variable whose address can't be evaluated: remembered too, so it isn't asked again. */
+        const val NO_ADDRESS = -1L
 
         /** `globalNode in section .data of …` or `globalArr + 16 in section .data of …`; anything else names nothing. */
         val SYMBOL = Regex("""(.+?)(?: \+ (\d+))? in section \S+.*""")
+
+        /** [text] as a GDB regex matching itself: a type's `*`, `[`, `(` and the like escaped. */
+        fun gdbRegex(text: String): String = text.replace(Regex("""[.\[\]()*+?^$|\\{}]"""), """\\$0""")
+
+        /**
+         * A line of `info variables`: `25:	Node globalNode;`, `9:	int nm::rndskf;`, `static const char x[3];` —
+         * type, then the (qualified) name after a space, `*` or `&`. A template's member (`…<…>::id`) doesn't match: skipped.
+         */
+        val DECLARATION = Regex("""\d+:\s+(?:static\s+)?(.+?[\s*&])((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)(?:\[[^\]]*\])*;""")
 
         /**
          * `&(expression)` in [value]'s frame — its own expression by default; null for what has no

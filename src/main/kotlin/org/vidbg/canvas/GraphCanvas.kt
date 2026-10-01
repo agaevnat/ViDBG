@@ -275,6 +275,77 @@ class GraphCanvas : JComponent() {
         box?.let { scrollRectToVisible(toView(it.rect)) }
     }
 
+    /**
+     * Everything on this scene whose name [pattern] finds: variables' cards, named objects (a
+     * global's own memory), and every field or element of every object — collapsed ones too, from
+     * the model, where names are whole (the layout's are cut to fit). One pass over the names, each
+     * tested once — a regex can match any of them, so no index could skip one — stopping at [limit].
+     */
+    fun findCards(pattern: Regex, limit: Int): List<CardMatch> {
+        val matches = ArrayList<CardMatch>()
+        model.sections.forEachIndexed { section, it ->
+            for (slot in it.slots) {
+                if (!pattern.containsMatchIn(slot.name)) continue
+                matches += CardMatch(slot.name, detailOf(slot.type, slot.value, slot.address), RootPlace(section, slot.name), field = -1)
+                if (matches.size == limit) return matches
+            }
+        }
+        for (obj in model.objects) {
+            val name = obj.identity.name
+            if (name != null && pattern.containsMatchIn(name)) {
+                matches += CardMatch(name, detailOf(obj.identity.typeName, obj.value, obj.identity.label), obj.identity, field = -1)
+                if (matches.size == limit) return matches
+            }
+            val owner = name ?: shortType(obj.identity.typeName)
+            for ((index, field) in obj.fields.withIndex()) {
+                if (!pattern.containsMatchIn(field.name)) continue
+                val label = when {
+                    field.name.all(Char::isDigit) -> "$owner[${field.name}]"
+                    field.name.startsWith('[') -> owner + field.name
+                    else -> "$owner.${field.name}"
+                }
+                val value = field.key?.let { "$it → ${field.value}" } ?: field.value
+                matches += CardMatch(label, detailOf(field.type, value, obj.identity.label), obj.identity, index)
+                if (matches.size == limit) return matches
+            }
+        }
+        return matches
+    }
+
+    /** Centers [match] in view and selects it; a field's card is expanded to show its row. False when it's gone. */
+    fun reveal(match: CardMatch): Boolean {
+        if (match.field >= 0) {
+            val identity = match.place as ObjectIdentity
+            if (expanded.add(identity)) relayout()
+            val box = layout.boxes.lastOrNull { it.placeKey == identity } ?: return false
+            val row = box.rows.getOrNull(match.field) ?: return false
+            group.clear()
+            selectedRow = row
+            selectedRowAt = RowAt(box.key, row.index)
+            groupChanged()
+            center(Rectangle(box.rect.x + row.x, box.rect.y + row.y, row.width, layout.metrics.rowHeight))
+            onSelect?.invoke(row.identity)
+        } else {
+            val box = layout.boxes.lastOrNull { it.placeKey == match.place } ?: return false
+            group.clear()
+            group += box.placeKey
+            selectedRow = null
+            selectedRowAt = null
+            groupChanged()
+            center(box.rect)
+            onSelect?.invoke(box.identity)
+        }
+        return true
+    }
+
+    /** Scrolls [rect] (layout units) to the middle of the view — the new size in place first, should a card have just expanded. */
+    private fun center(rect: Rectangle) {
+        val viewport = viewport ?: return scrollRectToVisible(toView(rect))
+        viewport.parent?.validate()
+        val r = toView(rect)
+        scrollTo(r.x + r.width / 2 - viewport.extentSize.width / 2, r.y + r.height / 2 - viewport.extentSize.height / 2)
+    }
+
     private fun groupChanged() {
         groupKeys = if (group.isEmpty()) emptySet() else layout.boxes.filter { it.placeKey in group }.mapTo(HashSet()) { it.key }
         repaint()
@@ -537,6 +608,16 @@ private const val ZOOM_STEP = 1.1f
 
 /** Free space past the last card, right and bottom, in unscaled pixels. */
 private const val ROOM = 400
+
+/**
+ * A search hit: [label] names it (`a`, `globalNode`, `Node.next`), [detail] tells same-named ones
+ * apart (type, value, address). [place]: its card's place key; [field]: its row there, or -1 for
+ * the card itself.
+ */
+class CardMatch internal constructor(val label: String, val detail: String, internal val place: Any, internal val field: Int)
+
+private fun detailOf(type: String?, value: String, address: String?): String =
+    listOfNotNull(shortType(type).ifEmpty { null }, value.trim().ifEmpty { null }, address?.ifEmpty { null }).joinToString("  ·  ")
 
 /** A row by where it sits: the key of its card and its index among the card's rows. */
 private data class RowAt(val box: Any, val index: Int)

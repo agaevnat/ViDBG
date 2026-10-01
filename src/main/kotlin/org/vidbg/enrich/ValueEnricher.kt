@@ -37,8 +37,17 @@ enum class ValueKind { NUMBER, BOOLEAN, TEXT, NULL, OBJECT, ARRAY, OTHER }
 /** Where a root variable lives: a function's own, a class's static field, or a global — the last two tint its card. */
 enum class Storage { LOCAL, STATIC, GLOBAL }
 
-/** What [ValueEnricher.locate] finds out about one value. [address] and [storage]: roots only. */
-class Located(val identity: ObjectIdentity?, val address: String? = null, val storage: Storage = Storage.LOCAL)
+/**
+ * What [ValueEnricher.locate] finds out about one value. [address], [storage] and [self]: roots only.
+ * [self]: the variable's own memory as an identity (native: its address and type) — what a pointer
+ * to the variable itself has as its target; the same as [identity] for a struct held by value.
+ */
+class Located(
+    val identity: ObjectIdentity?,
+    val address: String? = null,
+    val storage: Storage = Storage.LOCAL,
+    val self: ObjectIdentity? = null,
+)
 
 /** A value read straight from the debugger backend (JDI) with no XValue behind it to lazily resolve — already formatted. */
 data class FormattedEntry(val name: String, val type: String?, val value: String, val identity: ObjectIdentity?)

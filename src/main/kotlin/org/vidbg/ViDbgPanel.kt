@@ -1,5 +1,7 @@
 package org.vidbg
 
+import com.intellij.openapi.actionSystem.CommonShortcuts
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.OnePixelSplitter
@@ -26,6 +28,7 @@ class ViDbgPanel : JPanel(BorderLayout()) {
     private val variablesModel = DefaultListModel<VariableSnapshot>()
     private val variablesList = JBList(variablesModel)
     private val canvas = GraphCanvas()
+    private val search = CardSearchField(canvas)
 
     private var onSceneSelected: ((Int) -> Unit)? = null
     private var onFrameSelected: ((Int) -> Unit)? = null
@@ -71,12 +74,15 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         val splitter = OnePixelSplitter(true, "ViDBG.canvas.proportion", 0.65f)
         splitter.firstComponent = JBScrollPane(canvas)
         splitter.secondComponent = JBScrollPane(variablesList)
-        // Thread, then the frame of its stack: two equal halves, side by side.
-        val header = JPanel(GridLayout(1, 2, JBUI.scale(4), 0))
+        // Thread, then the frame of its stack, then the card search: equal thirds, side by side.
+        val header = JPanel(GridLayout(1, 3, JBUI.scale(4), 0))
         header.add(sceneCombo)
         header.add(frameCombo)
+        header.add(search)
         add(header, BorderLayout.NORTH)
         add(splitter, BorderLayout.CENTER)
+        // The IDE's own Find shortcut (whatever the keymap binds it to), anywhere in the panel.
+        DumbAwareAction.create { search.focus() }.registerCustomShortcutSet(CommonShortcuts.getFind(), this)
     }
 
     private inline fun following(action: () -> Unit) {
