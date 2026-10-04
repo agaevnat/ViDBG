@@ -50,6 +50,29 @@ intellijPlatformTesting {
         register("runCLion") {
             localPath = file(clionPath)
         }
+        // No Go adapter: the plain XDebugger path, as in any IDE without one.
+        register("runGoLand") {
+            localPath = file("D:/JetBrains/GoLand")
+        }
+        register("runPhpStorm") {
+            localPath = file("D:/JetBrains/PhpStorm")
+        }
+        register("runPyCharm") {
+            localPath = file("D:/JetBrains/PyCharm")
+        }
+        register("runRider") {
+            localPath = file("D:/JetBrains/Rider")
+        }
+        register("runRubyMine") {
+            localPath = file("D:/JetBrains/RubyMine")
+        }
+        // The native debugger, as in CLion: the CIDR adapter applies.
+        register("runRustRover") {
+            localPath = file("D:/JetBrains/RustRover")
+        }
+        register("runWebStorm") {
+            localPath = file("D:/JetBrains/WebStorm")
+        }
     }
 }
 
