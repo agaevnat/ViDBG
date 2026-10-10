@@ -3,6 +3,9 @@ package org.vidbg.snapshot
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.SimpleTextAttributes
+import com.intellij.xdebugger.XDebuggerUtil
+import com.intellij.xdebugger.XExpression
+import com.intellij.xdebugger.evaluation.EvaluationMode
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XCompositeNode
 import com.intellij.xdebugger.frame.XDebuggerTreeNodeHyperlink
@@ -70,19 +73,14 @@ fun XStackFrame.collectGlobals(
     constants: MutableMap<String, VariableSnapshot>,
     onDone: (List<Resolved>) -> Unit,
 ) {
-    val evaluator = evaluator
-    val position = sourcePosition
     // A cached constant is always a primitive: nothing to expand, so no XValue is needed for it.
     fun cached(declaration: GlobalDeclaration) = constants[declaration.key]?.let { Resolved(it, null) }
 
     val pending = declarations.filterNot { it.isConstant && it.key in constants }
-    if (pending.isEmpty() || evaluator == null || position == null) {
-        onDone(declarations.mapNotNull(::cached))
-        return
-    }
-
-    val join = Join<Pair<String, XValue>?>(pending.size) { evaluated ->
-        resolveValues(evaluated.filterNotNull(), enricher, "Globals", parent = null, roots = true, GLOBALS_PATH) { fresh ->
+    val expressions = pending.map { XDebuggerUtil.getInstance().createExpression(it.expression, null, null, EvaluationMode.EXPRESSION) }
+    val evaluating = pending.isNotEmpty() && evaluateEach(expressions) { evaluated ->
+        val values = pending.indices.mapNotNull { i -> evaluated[i].value?.let { pending[i].displayName to it } }
+        resolveValues(values, enricher, "Globals", parent = null, roots = true, GLOBALS_PATH) { fresh ->
             val byName = fresh.associateBy { it.snapshot.name }
             // Where each lives is what its declaration says: an evaluated expression can't tell a static field from a global.
             val freshByName = pending.mapNotNull { declaration ->
@@ -94,13 +92,50 @@ fun XStackFrame.collectGlobals(
             onDone(declarations.mapNotNull { freshByName[it.displayName] ?: cached(it) })
         }
     }
+    if (!evaluating) onDone(declarations.mapNotNull(::cached))
+}
 
-    pending.forEachIndexed { index, declaration ->
-        evaluator.evaluate(declaration.expression, object : XDebuggerEvaluator.XEvaluationCallback {
-            override fun evaluated(value: XValue) = join.put(index, declaration.displayName to value)
-            override fun errorOccurred(errorMessage: String) = join.put(index, null)
+/**
+ * The IDE's watch [expressions], evaluated in this frame like the Watches view does — each a root
+ * card, named by its text. One the debugger can't evaluate shows its error, as the view does.
+ * [path]: the frame's ([pathOf]) — a watch of a local is that local.
+ */
+fun XStackFrame.collectWatches(expressions: List<XExpression>, enricher: ValueEnricher?, path: Long, onDone: (List<Resolved>) -> Unit) {
+    val evaluating = expressions.isNotEmpty() && evaluateEach(expressions) { evaluated ->
+        val values = expressions.indices.mapNotNull { i -> evaluated[i].value?.let { expressions[i].expression to it } }
+        resolveValues(values, enricher, WATCHES, parent = null, roots = true, path) { fresh ->
+            var next = 0
+            onDone(expressions.indices.map { i ->
+                val error = evaluated[i].error
+                if (error == null) fresh[next++]
+                else Resolved(VariableSnapshot(expressions[i].expression, type = null, value = error, scope = WATCHES, identity = null), xValue = null)
+            })
+        }
+    }
+    if (!evaluating) onDone(emptyList())
+}
+
+private const val WATCHES = "Watches"
+
+/** An expression's result: its value, or the debugger's error. */
+private class Evaluated(val value: XValue?, val error: String?)
+
+/**
+ * Each of [expressions] evaluated through the frame's own evaluator — plain XDebugger API, any
+ * language. [onDone] once, with the results in order. False, and no [onDone], when the frame can't
+ * evaluate at all.
+ */
+private fun XStackFrame.evaluateEach(expressions: List<XExpression>, onDone: (List<Evaluated>) -> Unit): Boolean {
+    val evaluator = evaluator ?: return false
+    val position = sourcePosition ?: return false
+    val join = Join(expressions.size, onDone)
+    expressions.forEachIndexed { index, expression ->
+        evaluator.evaluate(expression, object : XDebuggerEvaluator.XEvaluationCallback {
+            override fun evaluated(value: XValue) = join.put(index, Evaluated(value, null))
+            override fun errorOccurred(errorMessage: String) = join.put(index, Evaluated(null, errorMessage))
         }, position)
     }
+    return true
 }
 
 /**
