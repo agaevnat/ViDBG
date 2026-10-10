@@ -9,6 +9,7 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
 import org.vidbg.canvas.GraphCanvas
+import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.scene.Scene
 import org.vidbg.snapshot.Change
 import org.vidbg.snapshot.VariableSnapshot
@@ -21,9 +22,9 @@ import javax.swing.JList
 import javax.swing.JPanel
 
 class ViDbgPanel : JPanel(BorderLayout()) {
-    private val sceneModel = DefaultComboBoxModel<String>()
+    private val sceneModel = DefaultComboBoxModel<Entry>()
     private val sceneCombo = ComboBox(sceneModel)
-    private val frameModel = DefaultComboBoxModel<String>()
+    private val frameModel = DefaultComboBoxModel<Entry>()
     private val frameCombo = ComboBox(frameModel)
     private val variablesModel = DefaultListModel<VariableSnapshot>()
     private val variablesList = JBList(variablesModel)
@@ -102,6 +103,12 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         onFrameSelected = callback
     }
 
+    fun bindExpansion(callback: (ObjectIdentity) -> Unit) {
+        canvas.onExpand = callback
+    }
+
+    fun expandedObjects(): Set<ObjectIdentity> = canvas.expandedObjects()
+
     fun renderScenes(scenes: List<Scene>, selected: Int, frame: Int) {
         applyingSceneUpdate = true
         try {
@@ -109,13 +116,13 @@ class ViDbgPanel : JPanel(BorderLayout()) {
             for (scene in scenes) {
                 val deadlock = if (scene.deadlock.isNotEmpty()) "⚠ DEADLOCK " else ""
                 val current = if (scene.isCurrent) " (stopped here)" else ""
-                sceneModel.addElement("$deadlock${scene.threadName}$current")
+                sceneModel.addElement(Entry("$deadlock${scene.threadName}$current"))
             }
             if (selected in scenes.indices) sceneCombo.selectedIndex = selected
 
             frameModel.removeAllElements()
             val frames = scenes.getOrNull(selected)?.frames.orEmpty()
-            frameModel.addAll(frames)
+            frameModel.addAll(frames.map(::Entry))
             if (frame in frames.indices) frameCombo.selectedIndex = frame
         } finally {
             applyingSceneUpdate = false
@@ -130,9 +137,15 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         canvas.setModel(view.canvas)
     }
 
-    private class PlainTextRenderer : ColoredListCellRenderer<String>() {
-        override fun customizeCellRenderer(list: JList<out String>, value: String?, index: Int, selected: Boolean, hasFocus: Boolean) {
-            append(value.orEmpty())
+    /**
+     * A combo entry, equal only to itself: frames of a recursion share one title (`depthSum:19, …`),
+     * and a combo picking by equal titles would always land on the first of them.
+     */
+    private class Entry(val title: String)
+
+    private class PlainTextRenderer : ColoredListCellRenderer<Entry>() {
+        override fun customizeCellRenderer(list: JList<out Entry>, value: Entry?, index: Int, selected: Boolean, hasFocus: Boolean) {
+            append(value?.title.orEmpty())
         }
     }
 

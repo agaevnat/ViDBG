@@ -42,16 +42,21 @@ class SessionGraph {
     /**
      * A scope's [roots] (a scene's locals, a file's globals) against the previous pause the scope
      * was shown in. Recorded once per pause: a later call in the same pause (another scene of the
-     * same file, showing the very same list) gets the same answer.
+     * same file, showing the very same list) gets the same answer. Another list under the same key
+     * in that pause — a frame the key can't tell apart from the recorded one (a recursive call's
+     * lower frame: same thread, same method) — gets no markers: the recorded diff indexes the other
+     * list, and could run past this one's end.
      */
-    internal fun scopeDiff(key: Any, roots: List<VariableSnapshot>, pauseNo: Int): Diff<VariableSnapshot>? =
-        scopes.compute(key) { _, old ->
+    internal fun scopeDiff(key: Any, roots: List<VariableSnapshot>, pauseNo: Int): Diff<VariableSnapshot>? {
+        val record = scopes.compute(key) { _, old ->
             when {
                 old == null -> ScopeRecord(roots, pauseNo, diff = null)
                 old.pause == pauseNo -> old
                 else -> ScopeRecord(roots, pauseNo, diff(roots, old.roots, ::rootKey, ::rootDiffers))
             }
-        }!!.diff
+        }!!
+        return record.diff.takeIf { record.roots === roots || record.roots == roots }
+    }
 }
 
 /** One object. Fields hold only identities of other objects — the graph's edges — never nodes. */

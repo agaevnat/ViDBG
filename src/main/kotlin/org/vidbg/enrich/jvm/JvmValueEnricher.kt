@@ -5,7 +5,10 @@ import com.intellij.debugger.engine.JavaExecutionStack
 import com.intellij.debugger.engine.JavaStackFrame
 import com.intellij.debugger.engine.JavaValue
 import com.intellij.debugger.engine.evaluation.EvaluateException
+import com.intellij.debugger.engine.DebuggerManagerThreadImpl
 import com.intellij.debugger.impl.PrioritizedTask
+import com.intellij.debugger.settings.NodeRendererSettings
+import com.intellij.debugger.settings.ViewsGeneralSettings
 import com.intellij.debugger.ui.impl.watch.FieldDescriptorImpl
 import com.intellij.debugger.ui.impl.watch.StackFrameDescriptorImpl
 import com.intellij.debugger.ui.impl.watch.WatchItemDescriptor
@@ -25,6 +28,7 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
+import com.sun.jdi.ArrayReference
 import com.sun.jdi.ArrayType
 import com.sun.jdi.BooleanType
 import com.sun.jdi.CharType
@@ -154,6 +158,34 @@ class JvmValueEnricher : ValueEnricher {
     // The proxy's status is JDI's, cached for the suspension — no round trip.
     override fun isBlockedOnLock(stack: XExecutionStack): Boolean =
         (stack as? JavaExecutionStack)?.threadProxy?.status() == ThreadReference.THREAD_STATUS_MONITOR
+
+    /**
+     * IDEA's array renderer skips null elements while "Hide null elements in arrays and
+     * collections" is on — the default — keeping the others' indices: `0, 2, 3` of five. The gaps
+     * are read back from the array itself: one JDWP call for the range the renderer covered (from
+     * its start index to the last element listed, or to the end when the listing was complete),
+     * and only when something is missing from it. Collections keep the filter: their elements
+     * aren't an array to read.
+     */
+    override fun hiddenChildren(parent: XValue, shown: List<String>, complete: Boolean, onDone: (List<FormattedEntry>) -> Unit) {
+        val javaValue = parent as? JavaValue
+        val array = javaValue?.let { jdiOr(null) { it.descriptor.value as? ArrayReference } }
+        if (array == null || !ViewsGeneralSettings.getInstance().HIDE_NULL_ARRAY_ELEMENTS) return onDone(emptyList())
+        val listed = shown.mapNotNullTo(HashSet()) { it.toIntOrNull() }
+        val start = NodeRendererSettings.getInstance().arrayRenderer.START_INDEX
+        val read = Runnable {
+            onDone(jdiOr(emptyList()) {
+                val end = if (complete) array.length() else (listed.maxOrNull() ?: -1) + 1
+                if (end - start <= listed.size) return@jdiOr emptyList()
+                val type = (array.referenceType() as? ArrayType)?.componentTypeName()
+                val values = array.getValues(start, end - start)
+                (start until end).filter { it !in listed && values[it - start] == null }
+                    .map { FormattedEntry(it.toString(), type, "null", identity = null, kind = ValueKind.NULL) }
+            })
+        }
+        // Children arrive on the debugger's thread; anywhere else, JDI has to be reached through it.
+        if (DebuggerManagerThreadImpl.isManagerThread()) read.run() else javaValue.evaluationContext.managerThread.schedule(PrioritizedTask.Priority.NORMAL, read)
+    }
 
     override fun onDebuggerThread(process: XDebugProcess, action: () -> Unit) {
         val debugProcess = (process as? JavaDebugProcess)?.debuggerSession?.process ?: return action()

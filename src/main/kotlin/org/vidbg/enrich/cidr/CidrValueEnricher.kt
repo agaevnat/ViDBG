@@ -45,7 +45,8 @@ class CidrValueEnricher : ValueEnricher {
      * A pointer carries its target's address in its own value — free. Anything else with children
      * (struct, array, container) has no address in its data (GDB leaves [LLValueData] and the type
      * class without one), so it's found as `&(expr)`; for [roots], so is every other value, for its
-     * own location. All of the batch's in one command, and as few evaluations as can be trusted: a
+     * own location. LLDB gives every value's location with it ([knownAddress]): nothing to evaluate.
+     * GDB's are all of the batch's in one command, and as few evaluations as can be trusted: a
      * frame's locals from [rootAddresses], elements of an array from [elementAddresses].
      *
      * Any of these addresses in the program's static memory is then named ([symbolAt]): an object
@@ -55,8 +56,9 @@ class CidrValueEnricher : ValueEnricher {
      * A made-up value — a child of a pretty-printed one ([LLValueData.isSynthetic] marks the
      * printed value, not its children), like a map's `m[0]`, or anything below such a child — is
      * never evaluated: its expression isn't real C++, and evaluating it could run code in the
-     * program (a map's operator[] inserts the key). It has no address to show; an object gets
-     * [syntheticIdentity]. A pointer among them still points for free.
+     * program (a map's operator[] inserts the key). It has no address to show; an object is
+     * identified by where the debugger says it lives (LLDB does), else gets [syntheticIdentity]. A
+     * pointer among them still points for free.
      */
     override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, onDone: (List<Located>) -> Unit) {
         val madeUp = (parent as? CidrPhysicalValue)?.let { it.getUserData(MADE_UP) == true || it.preparedData()?.isSynthetic == true } == true
@@ -92,18 +94,28 @@ class CidrValueEnricher : ValueEnricher {
             } else {
                 isObject[i] = data.mayHaveChildren()
             }
+            // Where it lives, when the debugger says so with the value — LLDB does, GDB doesn't: nothing to evaluate.
+            val known = knownAddress(physical)
+            if (known != null) {
+                addresses[i] = known
+                if (isObject[i]) {
+                    objectAt[i] = known
+                    objectType[i] = ownType(type)
+                    identities[i] = identity(known, objectType[i]!!)
+                }
+            }
             if (madeUp) {
                 // Passed down: its own children are read with it as their parent.
                 physical.putUserData(MADE_UP, true)
-                if (isObject[i]) identities[i] = syntheticIdentity(physical.process, physical.getEvaluationExpression(false), ownType(type))
+                if (isObject[i] && known == null) identities[i] = syntheticIdentity(physical.process, physical.getEvaluationExpression(false), ownType(type))
                 return@forEachIndexed
             }
-            if (roots || isObject[i]) lookups += i
+            if (known == null && (roots || isObject[i])) lookups += i
         }
         val owner = process ?: return done()
-        // Static memory unknown yet (the first batch), or a pointer into it: a command is needed even with nothing to evaluate.
+        // Static memory unknown yet (the first batch), or an address in it to name: a command is needed even with nothing to evaluate.
         val regions = owner.getUserData(STATIC_REGIONS)
-        if (lookups.isEmpty() && regions != null && objectAt.none { it != null && regions.contains(it) }) return done()
+        if (lookups.isEmpty() && regions != null && !regions.containsAny(objectAt) && !(roots && regions.containsAny(addresses))) return done()
 
         val context = values.first { it is CidrPhysicalValue } as CidrPhysicalValue
         val targets = lookups.map { values[it] as CidrPhysicalValue }
@@ -138,17 +150,36 @@ class CidrValueEnricher : ValueEnricher {
     }
 
     /**
-     * The global or static variable at [address] (`info symbol` — GDB's; on LLDB it fails and
-     * nothing is named), its [Storage] by [storageOf]. Named only when it starts there: an address
-     * inside a variable (an element, a field) is its memory too — tinted, but not named after it.
-     * [type]: what's expected there (a pointer's target type), to recognize the right variable when
-     * GDB names a linker's label instead.
+     * The global or static variable at [address] (GDB's `info symbol`, LLDB's `image lookup`), its
+     * [Storage] by [storageOf]. Named only when it starts there: an address inside a variable (an
+     * element, a field) is its memory too — tinted, but not named after it. [type]: what's expected
+     * there (a pointer's target type), to recognize the right variable when GDB names a linker's
+     * label instead.
      *
      * A symbol in static memory never moves: asked once per address per debug process.
      */
     private fun symbolAt(process: CidrDebugProcess, driver: DebuggerDriver, address: Long, context: CidrPhysicalValue, type: String?): StaticSymbol? {
         val cache = process.cache(SYMBOLS) { HashMap() }
         if (cache.containsKey(address)) return cache[address]
+        val symbol = if (isLldb(process, driver)) lldbSymbolAt(process, driver, address, context) else gdbSymbolAt(process, driver, address, context, type)
+        cache[address] = symbol
+        return symbol
+    }
+
+    /**
+     * `image lookup -v -a`: the symbol's range — whether the variable starts at [address] — and its
+     * name, which from a PDB carries the type before it (`int Registry::shared`). No linker labels to
+     * get around: LLDB names the symbol whose range holds the address. Only a variable counts — a
+     * string literal has a symbol too (`` `string' ``), but no address to evaluate.
+     */
+    private fun lldbSymbolAt(process: CidrDebugProcess, driver: DebuggerDriver, address: Long, context: CidrPhysicalValue): StaticSymbol? {
+        val answer = runCatching { driver.executeInterpreterCommand("image lookup -v -a ${hex(address)}") }.getOrNull() ?: return null
+        val match = LLDB_SYMBOL.find(answer) ?: return null
+        val name = withoutType(match.groupValues[2]).takeIf { hasDebugInfo(driver, it, context) } ?: return null
+        return StaticSymbol(name.takeIf { match.groupValues[1].toULong(16).toLong() == address }, storageOf(process, driver, name, context))
+    }
+
+    private fun gdbSymbolAt(process: CidrDebugProcess, driver: DebuggerDriver, address: Long, context: CidrPhysicalValue, type: String?): StaticSymbol? {
         val answer = runCatching { driver.executeInterpreterCommand("info symbol ${hex(address)}") }.getOrNull()
         val match = answer?.lineSequence()?.firstOrNull()?.trim()?.let(SYMBOL::matchEntire)
         // A linker's label (`__data_start__`) can share the address with the variable GDB should have
@@ -160,20 +191,27 @@ class CidrValueEnricher : ValueEnricher {
             name = projectVariables(process, driver, type).firstOrNull { variableAddress(process, driver, it, context) == address }
             startsHere = name != null
         }
-        val symbol = when {
+        return when {
             name != null -> StaticSymbol(name.takeIf { startsHere }, storageOf(process, driver, name, context))
             // Static memory all the same: tinted, unnamed — never named wrongly.
             match != null -> StaticSymbol(null, Storage.GLOBAL)
             else -> null
         }
-        cache[address] = symbol
-        return symbol
     }
 
     /**
-     * A variable's [Storage] by its name: inside a function (`bump()::calls`) a static local, drawn
-     * as a local; qualified by a type (`Counter::shared`, `sizeof(Counter)` evaluates) a class's
-     * static member; else (`globalNode`, `nm::rndskf`) a global.
+     * Which debugger [driver] is, once per debug process. By its class's name: neither driver class
+     * is in the debugger API this is built against, and a language's own driver extends one of them.
+     */
+    private fun isLldb(process: CidrDebugProcess, driver: DebuggerDriver): Boolean = process.cache(LLDB) {
+        generateSequence<Class<*>>(driver.javaClass) { it.superclass }.any { it.simpleName == "LLDBDriver" }
+    }
+
+    /**
+     * A variable's [Storage] by its name: inside a function (`bump()::calls`, MSVC's
+     * `` `void __cdecl bump(void)'::`2'::calls ``) a static local, drawn as a local; qualified by a
+     * type (`Counter::shared`, `sizeof(Counter)` evaluates) a class's static member; else
+     * (`globalNode`, `nm::rndskf`) a global.
      */
     private fun storageOf(process: CidrDebugProcess, driver: DebuggerDriver, name: String, context: CidrPhysicalValue): Storage {
         val qualifier = name.substringBeforeLast("::", "")
@@ -198,8 +236,8 @@ class CidrValueEnricher : ValueEnricher {
     }
 
     /**
-     * The project's own variables of [type] with debug info (`info variables -n -q -t ^type$` —
-     * GDB's; on LLDB none, and nothing gets named), declared in files under the project's root.
+     * The project's own variables of [type] with debug info (GDB's `info variables -n -q -t ^type$`),
+     * declared in files under the project's root.
      * Only ever asked when GDB named a linker's label; once per type per debug process. Filtered by
      * type, as the whole list (every library's debug info) takes a second to print.
      */
@@ -230,14 +268,15 @@ class CidrValueEnricher : ValueEnricher {
         }
 
     /**
-     * Where the program's static memory is: every allocated section that isn't code (`.data`,
-     * `.bss`, `.rdata`, …) of every loaded module — the debugger's own module list, the same for
-     * GDB and LLDB. Read once per debug process; a module loaded later isn't in it.
+     * Where the program's static memory is: every data section (`.data`, `.bss`, `.rdata`, …) of
+     * every loaded module — the debugger's own module list. GDB flags one `ALLOC` (and `.bss` only
+     * that), LLDB `DATA`; code is `CODE` in both. Read once per debug process; a module loaded later
+     * isn't in it.
      */
     private fun staticRegions(process: CidrDebugProcess, driver: DebuggerDriver): StaticRegions = process.cache(STATIC_REGIONS) {
         StaticRegions(runCatching { driver.loadedModules }.getOrNull().orEmpty().flatMap { module ->
             runCatching { driver.getModuleSections(module) }.getOrNull().orEmpty()
-                .filter { "ALLOC" in it.flags && "CODE" !in it.flags }
+                .filter { ("ALLOC" in it.flags || "DATA" in it.flags) && "CODE" !in it.flags }
                 .map { it.range.start.unsignedLongValue..it.range.endInclusive.unsignedLongValue }
         })
     }
@@ -351,6 +390,7 @@ class CidrValueEnricher : ValueEnricher {
 
     private class StaticRegions(private val ranges: List<LongRange>) {
         fun contains(address: Long): Boolean = ranges.any { address in it }
+        fun containsAny(addresses: Array<Long?>): Boolean = addresses.any { it != null && contains(it) }
     }
 
     private companion object {
@@ -384,6 +424,9 @@ class CidrValueEnricher : ValueEnricher {
         /** By address; a null value: nothing there (a string literal). */
         val SYMBOLS = Key.create<HashMap<Long, StaticSymbol?>>("vidbg.symbols")
 
+        /** Whether the debugger is LLDB rather than GDB. */
+        val LLDB = Key.create<Boolean>("vidbg.lldb")
+
         /** By qualifier: whether it's a type. */
         val TYPES = Key.create<HashMap<String, Boolean>>("vidbg.types")
 
@@ -399,6 +442,27 @@ class CidrValueEnricher : ValueEnricher {
         /** `globalNode in section .data of …` or `globalArr + 16 in section .data of …`; anything else names nothing. */
         val SYMBOL = Regex("""(.+?)(?: \+ (\d+))? in section \S+.*""")
 
+        /** `Symbol: id = {0x41}, range = [0x7ff6da9c701c-0x7ff6da9c7020), name="int Registry::shared"` of `image lookup -v`. */
+        val LLDB_SYMBOL = Regex("""Symbol: id = \{[^}]*}, range = \[0x([0-9a-fA-F]+)-0x[0-9a-fA-F]+\), name="([^"]*)"""")
+
+        /**
+         * A symbol's name without the type a PDB puts before it: after its last space outside
+         * brackets (`int Registry::shared`, `struct Node * ptr`, `Foo<struct Bar>::x`). A name with
+         * no type (DWARF's) has none.
+         */
+        fun withoutType(symbol: String): String {
+            var depth = 0
+            var start = 0
+            symbol.forEachIndexed { i, c ->
+                when (c) {
+                    '<', '(', '[' -> depth++
+                    '>', ')', ']' -> depth--
+                    ' ' -> if (depth == 0) start = i + 1
+                }
+            }
+            return symbol.substring(start)
+        }
+
         /** [text] as a GDB regex matching itself: a type's `*`, `[`, `(` and the like escaped. */
         fun gdbRegex(text: String): String = text.replace(Regex("""[.\[\]()*+?^$|\\{}]"""), """\\$0""")
 
@@ -412,6 +476,15 @@ class CidrValueEnricher : ValueEnricher {
          * `&(expression)` in [value]'s frame — its own expression by default; null for what has no
          * address (a register variable, a bit-field): no identity, no corner.
          */
+        /**
+         * Where [value] lives as the debugger gave it with the value — LLDB does, GDB leaves it out.
+         * Not for a reference: `&(ref)` is its referent's address, and this may be the reference's own.
+         */
+        fun knownAddress(value: CidrPhysicalValue): Long? {
+            val variable = value.getVar()
+            return variable.address?.takeIf { it != 0L && it != -1L && !variable.type.trimEnd().endsWith('&') }
+        }
+
         fun evaluateAddress(value: CidrPhysicalValue, driver: DebuggerDriver, expression: String = value.getEvaluationExpression(false)): Long? =
             runCatching { addressOf(value.createEvaluationContext(driver, null).evaluateData("&($expression)")) }.getOrNull()
 
@@ -456,7 +529,18 @@ class CidrValueEnricher : ValueEnricher {
             "std::string_view", "std::wstring_view", "alloc::string::String", "&str", "str",
         )
 
-        fun pointeeType(pointer: String): String = ownType(pointer.trim().removeSuffix("*"))
+        /**
+         * What a pointer's type points at. The debugger gives a type only as its text — no target type
+         * of a pointer — so it's read by the language's own syntax: C's `Node*`, Rust's prefixes.
+         */
+        fun pointeeType(pointer: String): String {
+            val type = pointer.trim()
+            val prefix = RUST_POINTERS.firstOrNull(type::startsWith)
+            return ownType(if (prefix != null) type.substring(prefix.length) else type.removeSuffix("*"))
+        }
+
+        /** Longest first: `&mut ` before `&`. */
+        val RUST_POINTERS = listOf("*mut ", "*const ", "&mut ", "&")
 
         /** C strings are text; any other pointer is drawn as the object it points at. */
         fun pointerKind(type: String): ValueKind =

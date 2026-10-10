@@ -10,6 +10,7 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.FormattedEntry
+import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ThreadLocks
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.graph.CanvasModel
@@ -27,6 +28,7 @@ import org.vidbg.snapshot.Resolved
 import org.vidbg.snapshot.VariableSnapshot
 import org.vidbg.snapshot.collectGlobals
 import org.vidbg.snapshot.collectVariables
+import org.vidbg.snapshot.pathOf
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -60,6 +62,9 @@ class ViDbgState(private val project: Project) {
 
     /** The debug session stopped: whatever the panel remembers about it is to be dropped. */
     var onSessionEnded: (() -> Unit)? = null
+
+    /** The objects whose cards are expanded on the canvas: their pointers' targets are read on every scan (see [scan]). */
+    var openedObjects: () -> Set<ObjectIdentity> = { emptySet() }
 
     private var scenes: List<Scene> = emptyList()
     private var view = SceneView.EMPTY
@@ -139,11 +144,27 @@ class ViDbgState(private val project: Project) {
         }
     }
 
-    /** A thread picked: its top frame. */
-    fun selectScene(index: Int) = select(index, depth = 0)
+    /** A thread picked: its top frame — in the IDE's debugger too. */
+    fun selectScene(index: Int) = select(index, depth = 0, followInIde = true)
 
-    /** A frame picked down the selected thread's call stack. */
-    fun selectFrame(depth: Int) = select(selected, depth)
+    /** A frame picked down the selected thread's call stack — in the IDE's debugger too. */
+    fun selectFrame(depth: Int) = select(selected, depth, followInIde = true)
+
+    /**
+     * A card expanded: a pointer of it leading past what the scan read gets its target read now —
+     * a card further. Only the shown frame's scan runs again, reading nothing it read already.
+     */
+    fun deepen(identity: ObjectIdentity) = runOnEdt {
+        val source = source ?: return@runOnEdt
+        val graph = source.caches.graph
+        val pauseNo = graph.pause
+        val unread = graph.nodes[identity]?.fields?.any { field ->
+            field.target?.let { graph.nodes[it]?.lastReadPause != pauseNo } == true
+        } == true
+        val ref = FrameRef(selected, selectedFrame)
+        val roots = pause.roots[ref] ?: return@runOnEdt
+        if (unread) scan(latestRequest, pause, ref, roots, source)
+    }
 
     private fun readPending() {
         val source = pending ?: return
@@ -175,8 +196,12 @@ class ViDbgState(private val project: Project) {
     /**
      * Shows frame [depth] of scene [index]. The top frame was resolved with the scene; any other
      * is resolved on the debugger's thread when first picked in a pause, then kept for the pause.
+     *
+     * [followInIde]: picked here by the user, so the IDE's debugger switches to it as well — its
+     * editor opens the frame's file at the execution line, its Frames and Variables views follow —
+     * exactly as picking it in the IDE's own Frames view does. Not on a pause: the IDE is already there.
      */
-    private fun select(index: Int, depth: Int) {
+    private fun select(index: Int, depth: Int, followInIde: Boolean = false) {
         ThreadingAssertions.assertEventDispatchThread()
         val source = source ?: return
         val scene = scenes.getOrNull(index) ?: return
@@ -198,7 +223,11 @@ class ViDbgState(private val project: Project) {
             }
             else -> pause.frames[ref]
         }
+        fun follow(frame: SceneFrame) {
+            if (followInIde) source.session.setCurrentStackFrame(scene.stack, frame.frame, depth == 0)
+        }
         if (known != null) {
+            follow(known)
             load(request, pause, ref, known, source)
             return
         }
@@ -207,7 +236,10 @@ class ViDbgState(private val project: Project) {
             val frame = enricher.sceneFrame(source.process, scene.stack, depth) ?: return@onDebuggerThread
             runOnEdt {
                 pause.frames[ref] = frame
-                if (request == latestRequest) load(request, pause, ref, frame, source)
+                if (request == latestRequest) {
+                    follow(frame)
+                    load(request, pause, ref, frame, source)
+                }
             }
         }
     }
@@ -220,8 +252,6 @@ class ViDbgState(private val project: Project) {
             return
         }
         val enricher = source.enricher
-        val graph = source.caches.graph
-        val pauseNo = graph.pause
 
         val join = Join<List<Resolved>>(2) { (frameChildren, globals) ->
             // Line expressions go last: they mostly re-reach objects the variables already show,
@@ -233,18 +263,28 @@ class ViDbgState(private val project: Project) {
                 // Not diffed: which expressions the platform shows changes with every line.
                 RootSection("On this line", lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }, diffKey = null),
             )
-            enqueueScan { done ->
-                graph.scan(pauseNo, sections.flatMap { it.roots }, enricher) {
-                    // Canvas first: show() fires on rows, and must find the canvas already there.
-                    pause.canvas[ref] = graph.canvas(sections, pauseNo, frame.key)
-                    pause.rows[ref] = graph.rows(sections, pauseNo)
-                    show(request, pause, ref)
-                    done()
-                }
+            runOnEdt { scan(request, pause, ref, FrameRoots(sections, frame.key), source) }
+        }
+        val thread = scenes.getOrNull(ref.scene)?.threadName.orEmpty()
+        frame.frame.collectVariables(enricher, roots = true, path = pathOf(thread, ref.depth, frame.key)) { join.put(0, it) }
+        globalsOf(frame.frame, pause, source) { join.put(1, it) }
+    }
+
+    /** The graph from [roots] — with the cards expanded on the canvas opened further — projected for the canvas and the inspector. */
+    private fun scan(request: Int, pause: PauseCache, ref: FrameRef, roots: FrameRoots, source: PauseSource) {
+        pause.roots[ref] = roots
+        val graph = source.caches.graph
+        val pauseNo = graph.pause
+        val opened = openedObjects()
+        enqueueScan { done ->
+            graph.scan(pauseNo, roots.sections.flatMap { it.roots }, source.enricher, opened) {
+                // Canvas first: show() fires on rows, and must find the canvas already there.
+                pause.canvas[ref] = graph.canvas(roots.sections, pauseNo, roots.sceneKey)
+                pause.rows[ref] = graph.rows(roots.sections, pauseNo)
+                show(request, pause, ref)
+                done()
             }
         }
-        frame.frame.collectVariables(enricher, roots = true) { join.put(0, it) }
-        globalsOf(frame.frame, pause, source) { join.put(1, it) }
     }
 
     /**
@@ -377,6 +417,9 @@ private class PauseSource(
 /** Frame [depth] of scene [scene] in the current pause — what everything read for a frame is cached by. */
 private data class FrameRef(val scene: Int, val depth: Int)
 
+/** A frame's root variables by section, and the scene key its canvas layout is kept under. */
+private class FrameRoots(val sections: List<RootSection>, val sceneKey: Any?)
+
 /** Diff scope of the globals declared in [file] — the same set whichever of its frames shows them. */
 private data class GlobalsScope(val file: VirtualFile)
 
@@ -386,6 +429,9 @@ private class PauseCache {
     val canvas = ConcurrentHashMap<FrameRef, CanvasModel>()
     val globals = ConcurrentHashMap<VirtualFile, List<Resolved>>()
     val referrers = ConcurrentHashMap<FrameRef, List<VariableSnapshot>>()
+
+    /** What a shown frame's scan started from: to scan again, further, when a card is expanded. */
+    val roots = ConcurrentHashMap<FrameRef, FrameRoots>()
 
     /** Frames below the top, resolved when first picked. */
     val frames = ConcurrentHashMap<FrameRef, SceneFrame>()

@@ -10,6 +10,7 @@
     <depends optional="true" config-file="vidbg-java.xml">com.intellij.java</depends>
     <!-- Only where there is the native debugger (CLion, RustRover…). -->
     <depends optional="true" config-file="vidbg-cidr.xml">com.intellij.nativeDebug</depends>
+    <depends optional="true" config-file="vidbg-go.xml">org.jetbrains.plugins.go</depends>
 
     <extensionPoints>
         <extensionPoint qualifiedName="org.vidbg.valueEnricher" interface="org.vidbg.enrich.ValueEnricher"/>

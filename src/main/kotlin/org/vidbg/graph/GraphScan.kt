@@ -7,8 +7,11 @@ import org.vidbg.snapshot.Join
 import org.vidbg.snapshot.Resolved
 import org.vidbg.snapshot.collectVariables
 
-/** Hops from a root (local/global) whose fields are still read automatically. */
-private const val MAX_DEPTH = 3
+/**
+ * Hops from a root (local/global) whose fields are still read automatically. A wrapper's hop is
+ * free ([isWrapper]); past the limit, an object is read only when a card the user opened points at it.
+ */
+private const val MAX_DEPTH = 5
 
 /** Nodes one scan may read — bounds the cost of a pause however big the reachable heap is. */
 private const val MAX_NODES_PER_SCAN = 300
@@ -20,9 +23,13 @@ private const val MAX_NODES_PER_SCAN = 300
  *
  * Each node is read at most once per pause, whichever scan gets there first: another scene's
  * scan that reaches the same object just links to it. Scans must therefore run one after
- * another (the caller serializes them) so a claimed node's read is always finished.
+ * another (the caller serializes them) so a claimed node's read is always finished — and a scan
+ * repeated in the same pause reads only what the earlier one didn't reach.
+ *
+ * [opened]: objects whose cards the user expanded. Whatever their fields point at is read however
+ * deep they are — how a structure longer than the limit (a linked list) is followed, a card at a time.
  */
-internal fun SessionGraph.scan(pauseNo: Int, roots: List<Resolved>, enricher: ValueEnricher?, onDone: () -> Unit) {
+internal fun SessionGraph.scan(pauseNo: Int, roots: List<Resolved>, enricher: ValueEnricher?, opened: Set<ObjectIdentity>, onDone: () -> Unit) {
     if (pause != pauseNo) {
         onDone()
         return
@@ -32,46 +39,58 @@ internal fun SessionGraph.scan(pauseNo: Int, roots: List<Resolved>, enricher: Va
     val seen = HashSet<ObjectIdentity>()
     var budget = MAX_NODES_PER_SCAN
 
-    fun admit(candidates: List<Resolved>): List<Resolved> {
-        val admitted = mutableListOf<Resolved>()
+    fun admit(candidates: List<Resolved>, depth: Int, into: MutableList<Hop>) {
         for (candidate in candidates) {
             val identity = candidate.snapshot.identity ?: continue
             // A node only for what will be read: a leaf (String, box) or an object past the budget has nothing to keep.
             if (budget > 0 && candidate.isExpandable(enricher) && seen.add(identity)) {
                 nodes.computeIfAbsent(identity) { GraphNode(it) }
                 budget--
-                admitted += candidate
+                into += Hop(candidate, depth)
             }
         }
-        return admitted
     }
 
-    fun level(frontier: List<Resolved>, depth: Int) {
+    fun level(frontier: List<Hop>) {
         if (frontier.isEmpty() || pause != pauseNo) {
             onDone()
             return
         }
-        val toRead = frontier.filter { claims.add(it.snapshot.identity!!) }
+        val toRead = frontier.filter { claims.add(it.value.snapshot.identity!!) }
         val join = Join<Unit>(toRead.size) {
-            val next = if (depth + 1 < MAX_DEPTH && pause == pauseNo) {
-                admit(frontier.flatMap { parent ->
-                    nodes[parent.snapshot.identity]?.takeIf { it.lastReadPause == pauseNo }?.children.orEmpty()
-                })
-            } else {
-                emptyList()
+            val next = ArrayList<Hop>()
+            if (pause == pauseNo) {
+                for (parent in frontier) {
+                    val node = nodes[parent.value.snapshot.identity]?.takeIf { it.lastReadPause == pauseNo } ?: continue
+                    var depth = if (node.isWrapper()) parent.depth else parent.depth + 1
+                    if (node.identity in opened) depth = minOf(depth, MAX_DEPTH - 1)
+                    if (depth < MAX_DEPTH) admit(node.children, depth, next)
+                }
             }
-            level(next, depth + 1)
+            level(next)
         }
-        toRead.forEachIndexed { index, item ->
-            read(nodes.getValue(item.snapshot.identity!!), item.xValue!!, pauseNo, enricher) { join.put(index, Unit) }
+        toRead.forEachIndexed { index, hop ->
+            read(nodes.getValue(hop.value.snapshot.identity!!), hop.value.xValue!!, pauseNo, enricher) { join.put(index, Unit) }
         }
     }
 
-    level(admit(roots), depth = 0)
+    level(ArrayList<Hop>().also { admit(roots, depth = 0, into = it) })
 }
 
+/** A value on the scan's frontier, [depth] hops from its root. */
+private class Hop(val value: Resolved, val depth: Int)
+
+/**
+ * Just a wrapper around one other object — `Rc`, `RefCell`, a `Weak`, an `AtomicReference`: its one
+ * field is that object, of another type. Its hop costs nothing, so a structure behind wrappers is
+ * read as far as a bare one. Another type only: a chain of one type (a linked list) still pays.
+ */
+private fun GraphNode.isWrapper(): Boolean =
+    fields.singleOrNull()?.target?.let { it.typeName != identity.typeName } == true
+
 private fun SessionGraph.read(node: GraphNode, value: XValue, pauseNo: Int, enricher: ValueEnricher?, done: () -> Unit) {
-    value.collectVariables(enricher) { children ->
+    // Its id as its children's path: only read when no adapter identifies them (see collectVariables).
+    value.collectVariables(enricher, path = node.identity.id) { children ->
         // A scan outliving its pause must not write last pause's values over the new one's.
         if (pause == pauseNo) node.recordRead(children, pauseNo)
         done()

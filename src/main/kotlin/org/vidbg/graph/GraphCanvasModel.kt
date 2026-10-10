@@ -82,6 +82,21 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
     val objects = ArrayList<CanvasObject>()
     val nodesOf = ArrayList<GraphNode>()
 
+    // A global's or static's own memory (Go's `var globalNode Node`, `var counter int`): whatever
+    // points there — and the object held there by value — is that variable, named and tinted like
+    // it. Where the adapter already names what lives in static memory (native), it's left as is.
+    val owned = HashMap<ObjectIdentity, ObjectIdentity>()
+    for (section in sections) {
+        for (root in section.roots) {
+            val s = root.snapshot
+            val self = s.self ?: continue
+            if (s.storage != Storage.LOCAL && self.storage == Storage.LOCAL) {
+                owned.putIfAbsent(self, ObjectIdentity(self.id, self.typeName, label = self.label, name = s.name, storage = s.storage))
+            }
+        }
+    }
+    fun shown(identity: ObjectIdentity?): ObjectIdentity? = identity?.let { owned[it] ?: it }
+
     fun reach(identity: ObjectIdentity?, value: String, kind: ValueKind, column: Int, fromCard: Int, fromObject: Int): Int {
         if (identity == null) return -1
         indexOf[identity]?.let { return it }
@@ -90,7 +105,7 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
         indexOf[identity] = objects.size
         // A plain value behind a pointer is the card's value itself, not the address that led there.
         val pointee = node.pointee()
-        objects += CanvasObject(identity, pointee?.value ?: value, pointee?.kind ?: kind, column, change, fromCard, fromObject)
+        objects += CanvasObject(shown(identity)!!, pointee?.value ?: value, pointee?.kind ?: kind, column, change, fromCard, fromObject)
         nodesOf += node
         return objects.size - 1
     }
@@ -120,7 +135,7 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
             val targetCard = s.identity?.let(cardOf::get) ?: -1
             val target = if (targetCard >= 0) -1 else reach(s.identity, s.value, s.kind, column = 1, fromCard = card, fromObject = -1)
             slots += CanvasSlot(
-                s.name, s.type, s.value, s.kind, diff?.changeAt(index), s.identity, target, s.address,
+                s.name, s.type, s.value, s.kind, diff?.changeAt(index), shown(s.identity), target, s.address,
                 storage = s.storage, self = s.self, targetCard = targetCard,
             )
         }
@@ -150,14 +165,14 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
                 val target = reach(value.target, value.value, value.kind, parent.column + 1, fromCard = -1, fromObject = index)
                 val change = diff?.changeAt(fieldIndex) ?: Change.CHANGED.takeIf { entry.diff != null }
                 fields += CanvasSlot(
-                    field.name, value.type, value.value, value.kind, change, value.target, target,
+                    field.name, value.type, value.value, value.kind, change, shown(value.target), target,
                     key = key.value, keyTarget = keyTarget,
                 )
                 return@forEachIndexed
             }
             val targetCard = field.target?.let(cardOf::get) ?: -1
             val target = if (targetCard >= 0) -1 else reach(field.target, field.value, field.kind, parent.column + 1, fromCard = -1, fromObject = index)
-            fields += CanvasSlot(field.name, field.type, field.value, field.kind, diff?.changeAt(fieldIndex), field.target, target, targetCard = targetCard)
+            fields += CanvasSlot(field.name, field.type, field.value, field.kind, diff?.changeAt(fieldIndex), shown(field.target), target, targetCard = targetCard)
         }
         diff?.removed?.forEach { fields += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.target, target = -1) }
         parent.fields = fields

@@ -50,7 +50,13 @@ class Located(
 )
 
 /** A value read straight from the debugger backend (JDI) with no XValue behind it to lazily resolve — already formatted. */
-data class FormattedEntry(val name: String, val type: String?, val value: String, val identity: ObjectIdentity?)
+data class FormattedEntry(
+    val name: String,
+    val type: String?,
+    val value: String,
+    val identity: ObjectIdentity?,
+    val kind: ValueKind = ValueKind.OTHER,
+)
 
 /**
  * A thread's locks. [blockedOn]: a lock it's trying to acquire, held by another thread — the
@@ -106,8 +112,25 @@ interface ValueEnricher {
     /** A root's [Storage], when cheap to tell from the value alone (the default [locate] asks it). */
     fun storageOf(value: XValue): Storage = Storage.LOCAL
 
+    /**
+     * Children [parent] has but its listing left out — the JVM's null array elements, which IDEA's
+     * "Hide null elements in arrays and collections" (on by default) drops — to be merged in by
+     * name, so a value is drawn as it is in memory, not as the IDE filtered it. [shown]: the names
+     * listed; [complete]: the listing reached its end rather than stopping at the debugger's child
+     * limit (past which nothing is known). [onDone] once, on any thread. Default: none.
+     */
+    fun hiddenChildren(parent: XValue, shown: List<String>, complete: Boolean, onDone: (List<FormattedEntry>) -> Unit) =
+        onDone(emptyList())
+
     /** Declared type when the platform's own presentation omits it (e.g. primitives, String). */
     fun typeOf(value: XValue): String? = null
+
+    /**
+     * The type a value is shown with, given its presentation's own [shown] — which a debugger may
+     * have dressed up (GoLand's `Node | 0xc000010000`: the address is the card's corner, not its
+     * type). Default: [shown], else [typeOf].
+     */
+    fun displayType(value: XValue, shown: String?): String? = shown ?: typeOf(value)
 
     /** From the debugger's own type information, never guessed from display text. */
     fun kindOf(value: XValue): ValueKind = ValueKind.OTHER

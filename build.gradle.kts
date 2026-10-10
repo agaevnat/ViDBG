@@ -1,10 +1,13 @@
-plugins {
+﻿plugins {
     kotlin("jvm") version "2.4.20"
     id("org.jetbrains.intellij.platform") version "2.19.0"
 }
 
 /** The installed CLion: runCLion's IDE and the source of the native debugger's API. */
 val clionPath = "D:/JetBrains/CLion"
+
+/** The installed GoLand: runGoLand's IDE and the source of Delve's API. */
+val golandPath = "D:/JetBrains/GoLand"
 
 group = "org.vidbg"
 version = "1.0-SNAPSHOT"
@@ -30,6 +33,8 @@ dependencies {
         "$clionPath/plugins/nativeDebug-plugin/lib/modules/intellij.cidr.debugger.backend.jar",
         "$clionPath/plugins/nativeDebug-plugin/lib/modules/intellij.cidr.runner.jar",
     ))
+    // Delve's API (GoLand), for the Go adapter only — likewise never bundled (see vidbg-go.xml).
+    compileOnly(files("$golandPath/plugins/go-plugin/lib/intellij.go.impl.jar"))
 }
 
 intellijPlatform {
@@ -50,9 +55,8 @@ intellijPlatformTesting {
         register("runCLion") {
             localPath = file(clionPath)
         }
-        // No Go adapter: the plain XDebugger path, as in any IDE without one.
         register("runGoLand") {
-            localPath = file("D:/JetBrains/GoLand")
+            localPath = file(golandPath)
         }
         register("runPhpStorm") {
             localPath = file("D:/JetBrains/PhpStorm")

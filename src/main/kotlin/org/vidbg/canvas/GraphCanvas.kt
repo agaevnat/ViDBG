@@ -52,6 +52,9 @@ class GraphCanvas : JComponent() {
     /** A card or row was clicked: the identity of the object it shows or references, null for a plain value or empty space. */
     var onSelect: ((ObjectIdentity?) -> Unit)? = null
 
+    /** A card was expanded: where its pointers lead may not be read yet. */
+    var onExpand: ((ObjectIdentity) -> Unit)? = null
+
     private var model = CanvasModel.EMPTY
     private var layout = CanvasLayout.of(model, Metrics(this), moved = emptyMap(), expanded = emptySet())
 
@@ -86,6 +89,9 @@ class GraphCanvas : JComponent() {
      * whichever function shows it, so opened once it stays open everywhere.
      */
     private val expanded = HashSet<ObjectIdentity>()
+
+    /** The objects whose cards are expanded — whose pointers' targets every pause reads too. A copy: EDT only here. */
+    fun expandedObjects(): Set<ObjectIdentity> = HashSet(expanded)
 
     private val scene: Any get() = model.sceneKey ?: NO_SCENE
 
@@ -316,7 +322,10 @@ class GraphCanvas : JComponent() {
     fun reveal(match: CardMatch): Boolean {
         if (match.field >= 0) {
             val identity = match.place as ObjectIdentity
-            if (expanded.add(identity)) relayout()
+            if (expanded.add(identity)) {
+                relayout()
+                onExpand?.invoke(identity)
+            }
             val box = layout.boxes.lastOrNull { it.placeKey == identity } ?: return false
             val row = box.rows.getOrNull(match.field) ?: return false
             group.clear()
@@ -378,8 +387,10 @@ class GraphCanvas : JComponent() {
 
     private fun toggle(box: Box) {
         val identity = box.identity ?: return
-        if (!expanded.remove(identity)) expanded += identity
+        val opening = !expanded.remove(identity)
+        if (opening) expanded += identity
         relayout()
+        if (opening) onExpand?.invoke(identity)
     }
 
     private fun relayout() {
@@ -425,24 +436,24 @@ class GraphCanvas : JComponent() {
                 }
             }
 
-            // Edges under the cards: an arrow ends at a card's border, not across its text. The
-            // selection's arrows go last, over the others, so they're never lost in a bundle.
+            // Edges under the cards: an arrow ends at a card's border, not across its text.
             for (edge in layout.edges) {
                 if (!isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = false)
             }
+            // A card's anchor dots stick out of it by half their size.
+            val dot = m.anchor / 2.0
+            for (box in layout.boxes) {
+                val r = box.rect
+                if (clip.intersects(r.x - dot, r.y - dot, r.width + 2 * dot, r.height + 2 * dot)) paintBox(g, box, m, detailed, clip)
+            }
+            // The selection's arrows over everything, dots included, like a selected card's ring: never
+            // lost in a bundle or under a card.
             if (group.isNotEmpty() || selectedRow != null) {
                 for (edge in layout.edges) {
-                    if (isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = true)
+                    if (!isHighlighted(edge) || !clip.intersects(edge.bounds)) continue
+                    paintEdge(g, edge, m, highlighted = true)
+                    if (edge.anchored) paintAnchor(g, edge, m)
                 }
-            }
-            for (box in layout.boxes) {
-                if (clip.intersects(box.rect)) paintBox(g, box, m, detailed, clip)
-            }
-            // Anchors over the cards: a dot on the border where a pointer leaves its card or row.
-            for (edge in layout.edges) {
-                if (!edge.anchored || !clip.intersects(edge.bounds)) continue
-                g.color = (edge.row?.palette ?: edge.from.face.palette).accent
-                g.fillOval(edge.startX - m.anchor / 2, edge.startY - m.anchor / 2, m.anchor, m.anchor)
             }
         } finally {
             g.dispose()
@@ -511,7 +522,17 @@ class GraphCanvas : JComponent() {
                 paintRow(g, box, row, m, detailed)
             }
         }
+        // Its anchors with it: a dot on the border where a pointer leaves the card or a row — under
+        // whatever card lies over this one, like the rest of it.
+        for (edge in box.edges) {
+            if (edge.from === box && edge.anchored) paintAnchor(g, edge, m)
+        }
         g.composite = composite
+    }
+
+    private fun paintAnchor(g: Graphics2D, edge: Edge, m: Metrics) {
+        g.color = (edge.row?.palette ?: edge.from.face.palette).accent
+        g.fillOval(edge.startX - m.anchor / 2, edge.startY - m.anchor / 2, m.anchor, m.anchor)
     }
 
     /** The header's text: chevron, change badge, name, type; the value; the address. */
