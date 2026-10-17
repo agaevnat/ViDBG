@@ -103,8 +103,8 @@ class ViDbgPanel : JPanel(BorderLayout()) {
         onFrameSelected = callback
     }
 
-    fun bindExpansion(callback: (ObjectIdentity) -> Unit) {
-        canvas.onExpand = callback
+    fun bindExpansion(callback: () -> Unit) {
+        canvas.onExpansionChanged = callback
     }
 
     fun expandedObjects(): Set<ObjectIdentity> = canvas.expandedObjects()

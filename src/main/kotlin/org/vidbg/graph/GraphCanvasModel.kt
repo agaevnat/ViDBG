@@ -76,22 +76,30 @@ class CanvasObject(
  * The canvas projection of what [scan] read — the counterpart of [rows]. Objects are numbered
  * breadth first from the roots in order, so the same structure gets the same numbering, columns
  * and order pause after pause: the layout doesn't jump between steps.
+ *
+ * [opened]: the cards expanded. A group of internals ([GraphField.group]) is drawn only while its
+ * owner's card is, and what's in the group only while the group's own card is: collapsed, they're
+ * gone, though still read.
  */
-internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, sceneKey: Any?): CanvasModel {
+internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, sceneKey: Any?, opened: Set<ObjectIdentity>): CanvasModel {
     val indexOf = HashMap<ObjectIdentity, Int>()
     val objects = ArrayList<CanvasObject>()
     val nodesOf = ArrayList<GraphNode>()
+    // The groups drawn: their insides only lead on while their cards are expanded.
+    val groups = HashSet<ObjectIdentity>()
 
-    // A global's or static's own memory (Go's `var globalNode Node`, `var counter int`): whatever
-    // points there — and the object held there by value — is that variable, named and tinted like
-    // it. Where the adapter already names what lives in static memory (native), it's left as is.
+    // A global's or static's own memory (Go's `var counter int`), and the object it holds or refers
+    // to (C++'s `Node globalNode`, PHP's `global $node`, a Java static field): whatever points there
+    // is that variable's, named and tinted like it — the first such variable's, if several lead
+    // there. Where the adapter already names what lives in static memory (native), it's left as is.
     val owned = HashMap<ObjectIdentity, ObjectIdentity>()
     for (section in sections) {
         for (root in section.roots) {
             val s = root.snapshot
-            val self = s.self ?: continue
-            if (s.storage != Storage.LOCAL && self.storage == Storage.LOCAL) {
-                owned.putIfAbsent(self, ObjectIdentity(self.id, self.typeName, label = self.label, name = s.name, storage = s.storage))
+            if (s.storage == Storage.LOCAL) continue
+            for (identity in listOfNotNull(s.self, s.identity)) {
+                if (identity.storage != Storage.LOCAL) continue
+                owned.putIfAbsent(identity, ObjectIdentity(identity.id, identity.typeName, label = identity.label, name = s.name, storage = s.storage))
             }
         }
     }
@@ -155,8 +163,16 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
         val diff = node.diff
         // Its one child is already the card's value: nothing to list or expand.
         if (node.pointee() != null) continue
+        val open = node.identity in opened
+        // A group's insides, or a group itself from its owner: listed, but leading nowhere while collapsed.
+        val leads = open || node.identity !in groups
         val fields = ArrayList<CanvasSlot>(node.fields.size)
         node.fields.forEachIndexed { fieldIndex, field ->
+            if (!leads || field.group && !open) {
+                fields += CanvasSlot(field.name, field.type, field.value, field.kind, diff?.changeAt(fieldIndex), field.target, target = -1)
+                return@forEachIndexed
+            }
+            if (field.group) field.target?.let(groups::add)
             val entry = field.target?.let(nodes::get)?.takeIf { it.lastReadPause == pauseNo && it.isEntry() }
             if (entry != null) {
                 // Inline, not a card of its own: `[0]  1 → value`, the value's arrow leaving this row.

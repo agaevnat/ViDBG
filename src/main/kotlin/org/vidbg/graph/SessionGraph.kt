@@ -2,6 +2,7 @@ package org.vidbg.graph
 
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueKind
+import org.vidbg.snapshot.GroupValue
 import org.vidbg.snapshot.Resolved
 import org.vidbg.snapshot.VariableSnapshot
 import java.util.concurrent.ConcurrentHashMap
@@ -81,7 +82,9 @@ internal class GraphNode(val identity: ObjectIdentity) {
 
     /** Once per pause at most: scans claim a node before reading it. */
     fun recordRead(read: List<Resolved>, pauseNo: Int) {
-        val fresh = read.map { GraphField(it.snapshot.name, it.snapshot.type, it.snapshot.value, it.snapshot.identity, it.snapshot.kind) }
+        val fresh = read.map {
+            GraphField(it.snapshot.name, it.snapshot.type, it.snapshot.value, it.snapshot.identity, it.snapshot.kind, group = it.xValue is GroupValue)
+        }
         diff = diff(fresh, fields.takeIf { lastReadPause >= 0 }, GraphField::name) { before, now ->
             before.value != now.value || before.target != now.target
         }
@@ -91,7 +94,15 @@ internal class GraphNode(val identity: ObjectIdentity) {
     }
 }
 
-internal class GraphField(val name: String, val type: String?, val value: String, val target: ObjectIdentity?, val kind: ValueKind)
+/** [group]: it leads to a group of internals ([GroupValue]) — shown only on demand. */
+internal class GraphField(
+    val name: String,
+    val type: String?,
+    val value: String,
+    val target: ObjectIdentity?,
+    val kind: ValueKind,
+    val group: Boolean = false,
+)
 
 /** Group ("Static") plus name: the same name may appear in two groups of one frame. */
 private fun rootKey(root: VariableSnapshot): Any = root.scope to root.name

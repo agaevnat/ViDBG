@@ -1,0 +1,6 @@
+<!-- Loaded only when PyCharm's DAP debugger for Python is present (see the optional dependency in plugin.xml). -->
+<idea-plugin>
+    <extensions defaultExtensionNs="org.vidbg">
+        <valueEnricher implementation="org.vidbg.enrich.python.PythonDapValueEnricher"/>
+    </extensions>
+</idea-plugin>

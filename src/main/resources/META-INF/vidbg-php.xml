@@ -1,0 +1,6 @@
+<!-- Loaded only when the PHP plugin is present (see the optional dependency in plugin.xml). -->
+<idea-plugin>
+    <extensions defaultExtensionNs="org.vidbg">
+        <valueEnricher implementation="org.vidbg.enrich.php.PhpValueEnricher"/>
+    </extensions>
+</idea-plugin>

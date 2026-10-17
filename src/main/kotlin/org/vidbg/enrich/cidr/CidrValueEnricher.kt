@@ -60,7 +60,7 @@ class CidrValueEnricher : ValueEnricher {
      * identified by where the debugger says it lives (LLDB does), else gets [syntheticIdentity]. A
      * pointer among them still points for free.
      */
-    override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, onDone: (List<Located>) -> Unit) {
+    override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
         val madeUp = (parent as? CidrPhysicalValue)?.let { it.getUserData(MADE_UP) == true || it.preparedData()?.isSynthetic == true } == true
         val identities = arrayOfNulls<ObjectIdentity>(values.size)
         val addresses = arrayOfNulls<Long>(values.size)

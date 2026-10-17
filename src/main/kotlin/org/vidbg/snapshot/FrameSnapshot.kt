@@ -1,5 +1,6 @@
 package org.vidbg.snapshot
 
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.SimpleTextAttributes
@@ -10,6 +11,7 @@ import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XCompositeNode
 import com.intellij.xdebugger.frame.XDebuggerTreeNodeHyperlink
 import com.intellij.xdebugger.frame.XFullValueEvaluator
+import com.intellij.xdebugger.frame.XNamedValue
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
 import com.intellij.xdebugger.frame.XValueChildrenList
@@ -44,9 +46,15 @@ class Resolved(val snapshot: VariableSnapshot, val xValue: XValue?)
  * A value's children the debugger listed only partly come back whole ([ValueEnricher.hiddenChildren]).
  * [path]: where this container is ([pathOf]) — its children's identities when no adapter gives any.
  */
-fun XValueContainer.collectVariables(enricher: ValueEnricher?, roots: Boolean = false, path: Long = 0, onDone: (List<Resolved>) -> Unit) {
+fun XValueContainer.collectVariables(
+    enricher: ValueEnricher?,
+    roots: Boolean = false,
+    path: Long = 0,
+    frame: XStackFrame? = this as? XStackFrame,
+    onDone: (List<Resolved>) -> Unit,
+) {
     val parent = this as? XValue
-    collectScoped(enricher, scope = null, parent, roots, path) { found, complete ->
+    collectScoped(enricher, scope = null, parent, roots, path, frame) { found, complete ->
         if (enricher == null || parent == null) return@collectScoped onDone(found)
         enricher.hiddenChildren(parent, found.map { it.snapshot.name }, complete) { hidden ->
             onDone(if (hidden.isEmpty()) found else withHidden(found, hidden))
@@ -80,7 +88,7 @@ fun XStackFrame.collectGlobals(
     val expressions = pending.map { XDebuggerUtil.getInstance().createExpression(it.expression, null, null, EvaluationMode.EXPRESSION) }
     val evaluating = pending.isNotEmpty() && evaluateEach(expressions) { evaluated ->
         val values = pending.indices.mapNotNull { i -> evaluated[i].value?.let { pending[i].displayName to it } }
-        resolveValues(values, enricher, "Globals", parent = null, roots = true, GLOBALS_PATH) { fresh ->
+        resolveValues(values, enricher, "Globals", parent = null, roots = true, GLOBALS_PATH, this) { fresh ->
             val byName = fresh.associateBy { it.snapshot.name }
             // Where each lives is what its declaration says: an evaluated expression can't tell a static field from a global.
             val freshByName = pending.mapNotNull { declaration ->
@@ -103,7 +111,7 @@ fun XStackFrame.collectGlobals(
 fun XStackFrame.collectWatches(expressions: List<XExpression>, enricher: ValueEnricher?, path: Long, onDone: (List<Resolved>) -> Unit) {
     val evaluating = expressions.isNotEmpty() && evaluateEach(expressions) { evaluated ->
         val values = expressions.indices.mapNotNull { i -> evaluated[i].value?.let { expressions[i].expression to it } }
-        resolveValues(values, enricher, WATCHES, parent = null, roots = true, path) { fresh ->
+        resolveValues(values, enricher, WATCHES, parent = null, roots = true, path, this) { fresh ->
             var next = 0
             onDone(expressions.indices.map { i ->
                 val error = evaluated[i].error
@@ -124,16 +132,22 @@ private class Evaluated(val value: XValue?, val error: String?)
  * Each of [expressions] evaluated through the frame's own evaluator — plain XDebugger API, any
  * language. [onDone] once, with the results in order. False, and no [onDone], when the frame can't
  * evaluate at all.
+ *
+ * In a read action: an evaluator may parse the expression into PSI before sending it (PhpStorm's
+ * checks it's safe to run), and that takes one — on the EDT too, where a timer's tick has none.
+ * Only the sending is held under it; the results come back on their own.
  */
 private fun XStackFrame.evaluateEach(expressions: List<XExpression>, onDone: (List<Evaluated>) -> Unit): Boolean {
     val evaluator = evaluator ?: return false
     val position = sourcePosition ?: return false
     val join = Join(expressions.size, onDone)
-    expressions.forEachIndexed { index, expression ->
-        evaluator.evaluate(expression, object : XDebuggerEvaluator.XEvaluationCallback {
-            override fun evaluated(value: XValue) = join.put(index, Evaluated(value, null))
-            override fun errorOccurred(errorMessage: String) = join.put(index, Evaluated(null, errorMessage))
-        }, position)
+    ReadAction.computeBlocking<Unit, RuntimeException> {
+        expressions.forEachIndexed { index, expression ->
+            evaluator.evaluate(expression, object : XDebuggerEvaluator.XEvaluationCallback {
+                override fun evaluated(value: XValue) = join.put(index, Evaluated(value, null))
+                override fun errorOccurred(errorMessage: String) = join.put(index, Evaluated(null, errorMessage))
+            }, position)
+        }
     }
     return true
 }
@@ -152,6 +166,7 @@ private fun XValueContainer.collectScoped(
     parent: XValue?,
     roots: Boolean,
     path: Long,
+    frame: XStackFrame?,
     onDone: (List<Resolved>, complete: Boolean) -> Unit,
 ) {
     val allEntries = mutableListOf<Pair<String, XValue>>()
@@ -163,10 +178,10 @@ private fun XValueContainer.collectScoped(
         // Slot 0 is this container's own entries, then one slot per group — fixed order,
         // whatever order the async parts actually finish in.
         val join = Join<List<Resolved>>(1 + allGroups.size) { onDone(it.flatten(), complete) }
-        resolveValues(allEntries.toList(), enricher, scope, parent, roots, path) { join.put(0, it) }
+        resolveValues(allEntries.toList(), enricher, scope, parent, roots, path, frame) { join.put(0, it) }
         allGroups.toList().forEachIndexed { index, group ->
             // A group is only a heading: its values are still the parent's.
-            group.collectScoped(enricher, group.name, parent, roots, childPath(path, group.name)) { values, _ -> join.put(index + 1, values) }
+            group.collectScoped(enricher, group.name, parent, roots, childPath(path, group.name), frame) { values, _ -> join.put(index + 1, values) }
         }
     }
 
@@ -182,8 +197,12 @@ private fun XValueContainer.collectScoped(
                 val name = children.getName(i)
                 if (name.isNotBlank()) allEntries += name to children.getValue(i)
             }
-            allGroups += children.topGroups
-            allGroups += children.bottomGroups
+            // A frame's groups ("Static") are its variables, filed apart: listed with them. A value's
+            // ("Special Variables": `__class__`, `__dict__`, methods…) are its internals: one more
+            // field, a card of its own, read only on demand — not dozens of fields of every object.
+            for (group in children.topGroups + children.bottomGroups) {
+                if (roots) allGroups += group else allEntries += group.name to GroupValue(group)
+            }
             if (last) finish(complete = true)
         }
 
@@ -195,6 +214,16 @@ private fun XValueContainer.collectScoped(
         override fun setErrorMessage(errorMessage: String, link: XDebuggerTreeNodeHyperlink?) = fail()
         override fun setMessage(message: String, icon: Icon?, attributes: SimpleTextAttributes, link: XDebuggerTreeNodeHyperlink?) = Unit
     })
+}
+
+/**
+ * A group of a value's children — Python's "Special Variables" — as one more child of it: a card
+ * whose fields are the group's. No adapter knows it, so it's identified by path. Never read on its
+ * own: only when its owner's card, or its own, is expanded (see the graph scan).
+ */
+class GroupValue(private val group: XValueGroup) : XNamedValue(group.name) {
+    override fun computePresentation(node: XValueNode, place: XValuePlace) = node.setPresentation(group.icon, null, "", true)
+    override fun computeChildren(node: XCompositeNode) = group.computeChildren(node)
 }
 
 /**
@@ -281,21 +310,33 @@ private fun resolveValues(
     parent: XValue?,
     roots: Boolean,
     path: Long,
+    frame: XStackFrame?,
     onDone: (List<Resolved>) -> Unit,
 ) {
     // Which values have children, as their presentations report: without an adapter, those are objects.
     val withChildren = BooleanArray(entries.size)
+
+    /**
+     * A value no adapter identifies, identified by where it is ([pathIdentity]): without an adapter,
+     * any value with children; with one, only an object or array it couldn't tell (PHP's below the
+     * top frame) — not what it means to leave out (a C string's characters).
+     */
+    fun byPath(i: Int, snapshot: VariableSnapshot): ObjectIdentity? =
+        if (withChildren[i] && (enricher == null || snapshot.kind == ValueKind.OBJECT || snapshot.kind == ValueKind.ARRAY)) {
+            pathIdentity(childPath(path, entries[i].first), snapshot.type)
+        } else null
+
     val join = Join<Resolved>(entries.size) { resolved ->
         if (enricher == null) return@Join onDone(resolved.mapIndexed { i, it ->
-            if (!withChildren[i]) it
-            else Resolved(it.snapshot.copy(identity = pathIdentity(childPath(path, entries[i].first), it.snapshot.type)), it.xValue)
+            byPath(i, it.snapshot)?.let { identity -> Resolved(it.snapshot.copy(identity = identity), it.xValue) } ?: it
         })
-        enricher.locate(entries.map { it.second }, parent, roots) { located ->
+        enricher.locate(entries.map { it.second }, parent, roots, frame) { located ->
             onDone(resolved.mapIndexed { i, it ->
                 val found = located[i]
-                if (found.identity == null && found.address == null && found.storage == Storage.LOCAL && found.self == null) it
+                val identity = found.identity ?: byPath(i, it.snapshot)
+                if (identity == null && found.address == null && found.storage == Storage.LOCAL && found.self == null) it
                 else Resolved(
-                    it.snapshot.copy(identity = found.identity, address = found.address, storage = found.storage, self = found.self),
+                    it.snapshot.copy(identity = identity, address = found.address, storage = found.storage, self = found.self),
                     it.xValue,
                 )
             })

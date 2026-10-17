@@ -15,6 +15,7 @@ import com.intellij.xdebugger.impl.XDebuggerWatchesManagerImpl
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.ObjectIdentity
+import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ThreadLocks
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.graph.CanvasModel
@@ -166,19 +167,16 @@ class ViDbgState(private val project: Project) : Disposable {
     fun selectFrame(depth: Int) = select(selected, depth, followInIde = true)
 
     /**
-     * A card expanded: a pointer of it leading past what the scan read gets its target read now —
-     * a card further. Only the shown frame's scan runs again, reading nothing it read already.
+     * A card expanded or collapsed: the shown frame is scanned and projected again. Expanded, a
+     * pointer of it leading past what was read gets its target read — a card further; a group of
+     * internals shows, or hides. The scan reads nothing it read already: past that, only the
+     * projection is redone.
      */
-    fun deepen(identity: ObjectIdentity) = runOnEdt {
+    fun expansionChanged() = runOnEdt {
         val source = source ?: return@runOnEdt
-        val graph = source.caches.graph
-        val pauseNo = graph.pause
-        val unread = graph.nodes[identity]?.fields?.any { field ->
-            field.target?.let { graph.nodes[it]?.lastReadPause != pauseNo } == true
-        } == true
         val ref = FrameRef(selected, selectedFrame)
         val roots = pause.roots[ref] ?: return@runOnEdt
-        if (unread) scan(latestRequest, pause, ref, roots, source)
+        scan(latestRequest, pause, ref, roots, source)
     }
 
     private fun readPending() {
@@ -279,7 +277,7 @@ class ViDbgState(private val project: Project) : Disposable {
             val (lineValues, locals) = frameChildren.partition { it.xValue != null && enricher?.isLineExpression(it.xValue) == true }
             val sections = listOf(
                 RootSection(frame.title.ifEmpty { "Frame" }, locals, frame.key),
-                watchesSection(watchValues, frame),
+                watchesSection(watchValues, frame, locals, globals),
                 RootSection("Globals", globals, frame.frame.sourcePosition?.file?.let(::GlobalsScope)),
                 // Not diffed: which expressions the platform shows changes with every line.
                 RootSection("On this line", lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }, diffKey = null),
@@ -291,8 +289,21 @@ class ViDbgState(private val project: Project) : Disposable {
         globalsOf(frame.frame, pause, source) { join.put(2, it) }
     }
 
-    private fun watchesSection(values: List<Resolved>, frame: SceneFrame) =
-        RootSection("Watches", values, frame.key?.let(::WatchesScope))
+    /**
+     * A watch that is just a global's or static's name — `counter`, `Main.counter` — with no local of
+     * that name in the frame to mean instead, is that variable: tinted like it, even a plain number
+     * with no object to share the tint through.
+     */
+    private fun watchesSection(values: List<Resolved>, frame: SceneFrame, locals: List<Resolved>, globals: List<Resolved>): RootSection {
+        val localNames = locals.mapTo(HashSet()) { it.snapshot.name }
+        val globalByName = globals.associateBy { it.snapshot.name }
+        val tinted = values.map { watch ->
+            val s = watch.snapshot
+            val global = globalByName[s.name]?.takeIf { s.storage == Storage.LOCAL && s.name !in localNames }
+            if (global == null) watch else Resolved(s.copy(storage = global.snapshot.storage), watch.xValue)
+        }
+        return RootSection("Watches", tinted, frame.key?.let(::WatchesScope))
+    }
 
     /**
      * The IDE's watches of the session's run configuration — the same list its Watches view shows
@@ -325,7 +336,9 @@ class ViDbgState(private val project: Project) : Disposable {
         roots.frame.frame.collectWatches(watches, source.enricher, roots.path) { values ->
             runOnEdt {
                 if (pause !== this.pause || request != latestRequest) return@runOnEdt
-                val sections = roots.sections.map { if (it.title == "Watches") watchesSection(values, roots.frame) else it }
+                val locals = roots.sections.first().roots
+                val globals = roots.sections.firstOrNull { it.title == "Globals" }?.roots.orEmpty()
+                val sections = roots.sections.map { if (it.title == "Watches") watchesSection(values, roots.frame, locals, globals) else it }
                 scan(request, pause, ref, FrameRoots(sections, roots.frame, roots.path), source)
             }
         }
@@ -338,9 +351,9 @@ class ViDbgState(private val project: Project) : Disposable {
         val pauseNo = graph.pause
         val opened = openedObjects()
         enqueueScan { done ->
-            graph.scan(pauseNo, roots.sections.flatMap { it.roots }, source.enricher, opened) {
+            graph.scan(pauseNo, roots.sections.flatMap { it.roots }, source.enricher, roots.frame.frame, opened) {
                 // Canvas first: show() fires on rows, and must find the canvas already there.
-                pause.canvas[ref] = graph.canvas(roots.sections, pauseNo, roots.frame.key)
+                pause.canvas[ref] = graph.canvas(roots.sections, pauseNo, roots.frame.key, opened)
                 pause.rows[ref] = graph.rows(roots.sections, pauseNo)
                 show(request, pause, ref)
                 done()

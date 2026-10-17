@@ -1,8 +1,10 @@
 package org.vidbg.graph
 
+import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.snapshot.GroupValue
 import org.vidbg.snapshot.Join
 import org.vidbg.snapshot.Resolved
 import org.vidbg.snapshot.collectVariables
@@ -29,7 +31,14 @@ private const val MAX_NODES_PER_SCAN = 300
  * [opened]: objects whose cards the user expanded. Whatever their fields point at is read however
  * deep they are — how a structure longer than the limit (a linked list) is followed, a card at a time.
  */
-internal fun SessionGraph.scan(pauseNo: Int, roots: List<Resolved>, enricher: ValueEnricher?, opened: Set<ObjectIdentity>, onDone: () -> Unit) {
+internal fun SessionGraph.scan(
+    pauseNo: Int,
+    roots: List<Resolved>,
+    enricher: ValueEnricher?,
+    frame: XStackFrame?,
+    opened: Set<ObjectIdentity>,
+    onDone: () -> Unit,
+) {
     if (pause != pauseNo) {
         onDone()
         return
@@ -63,14 +72,19 @@ internal fun SessionGraph.scan(pauseNo: Int, roots: List<Resolved>, enricher: Va
                 for (parent in frontier) {
                     val node = nodes[parent.value.snapshot.identity]?.takeIf { it.lastReadPause == pauseNo } ?: continue
                     var depth = if (node.isWrapper()) parent.depth else parent.depth + 1
-                    if (node.identity in opened) depth = minOf(depth, MAX_DEPTH - 1)
-                    if (depth < MAX_DEPTH) admit(node.children, depth, next)
+                    val open = node.identity in opened
+                    if (open) depth = minOf(depth, MAX_DEPTH - 1)
+                    if (depth >= MAX_DEPTH) continue
+                    // A group of internals (Python's "Special Variables") only when asked for: read
+                    // while its owner's card is expanded, and what's in it while its own is.
+                    if (parent.value.xValue is GroupValue && !open) continue
+                    admit(node.children.filter { open || it.xValue !is GroupValue }, depth, next)
                 }
             }
             level(next)
         }
         toRead.forEachIndexed { index, hop ->
-            read(nodes.getValue(hop.value.snapshot.identity!!), hop.value.xValue!!, pauseNo, enricher) { join.put(index, Unit) }
+            read(nodes.getValue(hop.value.snapshot.identity!!), hop.value.xValue!!, pauseNo, enricher, frame) { join.put(index, Unit) }
         }
     }
 
@@ -88,9 +102,9 @@ private class Hop(val value: Resolved, val depth: Int)
 private fun GraphNode.isWrapper(): Boolean =
     fields.singleOrNull()?.target?.let { it.typeName != identity.typeName } == true
 
-private fun SessionGraph.read(node: GraphNode, value: XValue, pauseNo: Int, enricher: ValueEnricher?, done: () -> Unit) {
+private fun SessionGraph.read(node: GraphNode, value: XValue, pauseNo: Int, enricher: ValueEnricher?, frame: XStackFrame?, done: () -> Unit) {
     // Its id as its children's path: only read when no adapter identifies them (see collectVariables).
-    value.collectVariables(enricher, path = node.identity.id) { children ->
+    value.collectVariables(enricher, path = node.identity.id, frame = frame) { children ->
         // A scan outliving its pause must not write last pause's values over the new one's.
         if (pause == pauseNo) node.recordRead(children, pauseNo)
         done()

@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     kotlin("jvm") version "2.4.20"
     id("org.jetbrains.intellij.platform") version "2.19.0"
 }
@@ -8,6 +8,12 @@ val clionPath = "D:/JetBrains/CLion"
 
 /** The installed GoLand: runGoLand's IDE and the source of Delve's API. */
 val golandPath = "D:/JetBrains/GoLand"
+
+/** The installed PhpStorm: runPhpStorm's IDE and the source of the PHP debugger's API. */
+val phpstormPath = "D:/JetBrains/PhpStorm"
+
+/** The installed PyCharm: runPyCharm's IDE and the source of the Python debugger's API. */
+val pycharmPath = "D:/JetBrains/PyCharm"
 
 group = "org.vidbg"
 version = "1.0-SNAPSHOT"
@@ -35,6 +41,17 @@ dependencies {
     ))
     // Delve's API (GoLand), for the Go adapter only — likewise never bundled (see vidbg-go.xml).
     compileOnly(files("$golandPath/plugins/go-plugin/lib/intellij.go.impl.jar"))
+    // The PHP debugger's API (PhpStorm), for the PHP adapter only — likewise (see vidbg-php.xml).
+    compileOnly(files("$phpstormPath/plugins/php-impl/lib/php.jar", "$phpstormPath/plugins/php-impl/lib/php-openapi.jar"))
+    // The Python debugger's API (PyCharm), for the Python adapter only — likewise (see vidbg-python.xml).
+    compileOnly(files(
+        "$pycharmPath/plugins/python-ce/lib/modules/intellij.python.pydev.jar",
+        "$pycharmPath/plugins/python-ce/lib/modules/intellij.python.community.impl.jar",
+        "$pycharmPath/plugins/python-ce/lib/modules/intellij.python.psi.jar",
+        "$pycharmPath/plugins/python-ce/lib/modules/intellij.python.ast.jar",
+        "$pycharmPath/plugins/python-dap/lib/intellij.python.dap.jar",
+        "$pycharmPath/lib/intellij.platform.dap.jar",
+    ))
 }
 
 intellijPlatform {
@@ -59,10 +76,10 @@ intellijPlatformTesting {
             localPath = file(golandPath)
         }
         register("runPhpStorm") {
-            localPath = file("D:/JetBrains/PhpStorm")
+            localPath = file(phpstormPath)
         }
         register("runPyCharm") {
-            localPath = file("D:/JetBrains/PyCharm")
+            localPath = file(pycharmPath)
         }
         register("runRider") {
             localPath = file("D:/JetBrains/Rider")

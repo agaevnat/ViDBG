@@ -52,8 +52,8 @@ class GraphCanvas : JComponent() {
     /** A card or row was clicked: the identity of the object it shows or references, null for a plain value or empty space. */
     var onSelect: ((ObjectIdentity?) -> Unit)? = null
 
-    /** A card was expanded: where its pointers lead may not be read yet. */
-    var onExpand: ((ObjectIdentity) -> Unit)? = null
+    /** A card was expanded — where its pointers lead may not be read yet — or collapsed. */
+    var onExpansionChanged: (() -> Unit)? = null
 
     private var model = CanvasModel.EMPTY
     private var layout = CanvasLayout.of(model, Metrics(this), moved = emptyMap(), expanded = emptySet())
@@ -324,7 +324,7 @@ class GraphCanvas : JComponent() {
             val identity = match.place as ObjectIdentity
             if (expanded.add(identity)) {
                 relayout()
-                onExpand?.invoke(identity)
+                onExpansionChanged?.invoke()
             }
             val box = layout.boxes.lastOrNull { it.placeKey == identity } ?: return false
             val row = box.rows.getOrNull(match.field) ?: return false
@@ -390,7 +390,7 @@ class GraphCanvas : JComponent() {
         val opening = !expanded.remove(identity)
         if (opening) expanded += identity
         relayout()
-        if (opening) onExpand?.invoke(identity)
+        onExpansionChanged?.invoke()
     }
 
     private fun relayout() {

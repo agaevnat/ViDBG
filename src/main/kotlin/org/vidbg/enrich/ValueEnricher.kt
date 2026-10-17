@@ -104,9 +104,10 @@ interface ValueEnricher {
      * For [roots], also each value's own location as shown (native: `&x`; none on the JVM) and its
      * [Storage] — what only a root card shows. The default asks each value; a debugger where
      * finding these costs a round trip (native: evaluating `&x`) overrides this to make the whole
-     * batch one trip.
+     * batch one trip. [frame]: the frame the values were read in — where to evaluate anything about
+     * them (PHP: their object ids); null when unknown.
      */
-    fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, onDone: (List<Located>) -> Unit) =
+    fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) =
         onDone(values.map { Located(identityOf(it), storage = if (roots) storageOf(it) else Storage.LOCAL) })
 
     /** A root's [Storage], when cheap to tell from the value alone (the default [locate] asks it). */
