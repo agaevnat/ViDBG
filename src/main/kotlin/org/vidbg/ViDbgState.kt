@@ -267,7 +267,9 @@ class ViDbgState(private val project: Project) : Disposable {
         val enricher = source.enricher
 
         val thread = scenes.getOrNull(ref.scene)?.threadName.orEmpty()
-        val path = pathOf(thread, ref.depth, frame.key)
+        // Counted from the stack's bottom: the same call stays at it while calls come and go above.
+        val fromBottom = (scenes.getOrNull(ref.scene)?.frames?.size ?: 0) - ref.depth
+        val path = pathOf(thread, fromBottom, frame.key)
         val watches = watchesOf(source.session)
         watched = watches.map { it.expression }
 

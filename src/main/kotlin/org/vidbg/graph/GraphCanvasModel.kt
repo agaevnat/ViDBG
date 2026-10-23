@@ -65,6 +65,8 @@ class CanvasObject(
     val change: Change?,
     val fromCard: Int,
     val fromObject: Int,
+    /** Not read yet — read on demand ([GraphField.deferred]): expanding the card is what reads it. */
+    val pending: Boolean = false,
 ) {
     var fields: List<CanvasSlot> = emptyList()
         internal set
@@ -84,9 +86,10 @@ class CanvasObject(
 internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, sceneKey: Any?, opened: Set<ObjectIdentity>): CanvasModel {
     val indexOf = HashMap<ObjectIdentity, Int>()
     val objects = ArrayList<CanvasObject>()
-    val nodesOf = ArrayList<GraphNode>()
-    // The groups drawn: their insides only lead on while their cards are expanded.
-    val groups = HashSet<ObjectIdentity>()
+    val nodesOf = ArrayList<GraphNode?>()
+    // Cards read on demand — a group of internals, an object read only once expanded: what's inside
+    // them leads on only while their cards are expanded.
+    val onDemand = HashSet<ObjectIdentity>()
 
     // A global's or static's own memory (Go's `var counter int`), and the object it holds or refers
     // to (C++'s `Node globalNode`, PHP's `global $node`, a Java static field): whatever points there
@@ -105,10 +108,18 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
     }
     fun shown(identity: ObjectIdentity?): ObjectIdentity? = identity?.let { owned[it] ?: it }
 
-    fun reach(identity: ObjectIdentity?, value: String, kind: ValueKind, column: Int, fromCard: Int, fromObject: Int): Int {
+    fun reach(identity: ObjectIdentity?, value: String, kind: ValueKind, column: Int, fromCard: Int, fromObject: Int, deferred: Boolean = false): Int {
         if (identity == null) return -1
         indexOf[identity]?.let { return it }
-        val node = nodes[identity]?.takeIf { it.lastReadPause == pauseNo } ?: return -1
+        val node = nodes[identity]?.takeIf { it.lastReadPause == pauseNo }
+        if (node == null) {
+            if (!deferred) return -1
+            // Read on demand: a card all the same, to expand — which reads it.
+            indexOf[identity] = objects.size
+            objects += CanvasObject(shown(identity)!!, value, kind, column, change = null, fromCard, fromObject, pending = true)
+            nodesOf += null
+            return objects.size - 1
+        }
         val change = if (node.diff != null) Change.CHANGED else null
         indexOf[identity] = objects.size
         // A plain value behind a pointer is the card's value itself, not the address that led there.
@@ -141,7 +152,8 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
             val s = root.snapshot
             val card = cardIndex++
             val targetCard = s.identity?.let(cardOf::get) ?: -1
-            val target = if (targetCard >= 0) -1 else reach(s.identity, s.value, s.kind, column = 1, fromCard = card, fromObject = -1)
+            if (s.deferred) s.identity?.let(onDemand::add)
+            val target = if (targetCard >= 0) -1 else reach(s.identity, s.value, s.kind, column = 1, fromCard = card, fromObject = -1, s.deferred)
             slots += CanvasSlot(
                 s.name, s.type, s.value, s.kind, diff?.changeAt(index), shown(s.identity), target, s.address,
                 storage = s.storage, self = s.self, targetCard = targetCard,
@@ -159,20 +171,21 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
     while (next < objects.size) {
         val index = next++
         val parent = objects[index]
-        val node = nodesOf[index]
+        // Not read (on demand, not yet asked for): nothing inside to list.
+        val node = nodesOf[index] ?: continue
         val diff = node.diff
         // Its one child is already the card's value: nothing to list or expand.
         if (node.pointee() != null) continue
         val open = node.identity in opened
         // A group's insides, or a group itself from its owner: listed, but leading nowhere while collapsed.
-        val leads = open || node.identity !in groups
+        val leads = open || node.identity !in onDemand
         val fields = ArrayList<CanvasSlot>(node.fields.size)
         node.fields.forEachIndexed { fieldIndex, field ->
             if (!leads || field.group && !open) {
                 fields += CanvasSlot(field.name, field.type, field.value, field.kind, diff?.changeAt(fieldIndex), field.target, target = -1)
                 return@forEachIndexed
             }
-            if (field.group) field.target?.let(groups::add)
+            if (field.group || field.deferred) field.target?.let(onDemand::add)
             val entry = field.target?.let(nodes::get)?.takeIf { it.lastReadPause == pauseNo && it.isEntry() }
             if (entry != null) {
                 // Inline, not a card of its own: `[0]  1 → value`, the value's arrow leaving this row.
@@ -187,7 +200,7 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
                 return@forEachIndexed
             }
             val targetCard = field.target?.let(cardOf::get) ?: -1
-            val target = if (targetCard >= 0) -1 else reach(field.target, field.value, field.kind, parent.column + 1, fromCard = -1, fromObject = index)
+            val target = if (targetCard >= 0) -1 else reach(field.target, field.value, field.kind, parent.column + 1, fromCard = -1, fromObject = index, field.deferred)
             fields += CanvasSlot(field.name, field.type, field.value, field.kind, diff?.changeAt(fieldIndex), shown(field.target), target, targetCard = targetCard)
         }
         diff?.removed?.forEach { fields += CanvasSlot(it.name, it.type, it.value, it.kind, Change.REMOVED, it.target, target = -1) }

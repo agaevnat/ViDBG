@@ -143,6 +143,14 @@ interface ValueEnricher {
     fun isOpaque(value: XValue): Boolean = false
 
     /**
+     * True for values read only when their card is expanded, one level at a time — as the IDE's own
+     * Variables view reads every value: where reading one runs code in the program that may harm it
+     * (.NET reflection's objects: their property getters can bring the runtime down). Shown as a
+     * card all the same, its fields still unread. Asked once the value's presentation is computed.
+     */
+    fun isDeferred(value: XValue): Boolean = false
+
+    /**
      * True for a frame child that isn't a variable but an expression the debugger evaluated on
      * its own because the current line uses it (JVM: `ring.value` in `ring.value++`). Listed with
      * the locals yet not one of them, so it's shown apart and after them.

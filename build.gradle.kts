@@ -15,6 +15,9 @@ val phpstormPath = "D:/JetBrains/PhpStorm"
 /** The installed PyCharm: runPyCharm's IDE and the source of the Python debugger's API. */
 val pycharmPath = "D:/JetBrains/PyCharm"
 
+/** The installed Rider: runRider's IDE and the source of the .NET debugger's API. */
+val riderPath = "D:/JetBrains/Rider"
+
 group = "org.vidbg"
 version = "1.0-SNAPSHOT"
 
@@ -52,6 +55,13 @@ dependencies {
         "$pycharmPath/plugins/python-dap/lib/intellij.python.dap.jar",
         "$pycharmPath/lib/intellij.platform.dap.jar",
     ))
+    // Rider's .NET debugger API, for the .NET adapter only — likewise (see vidbg-dotnet.xml).
+    compileOnly(files(
+        "$riderPath/lib/intellij.rider.jar",
+        "$riderPath/lib/intellij.rider.model.generated.jar",
+        "$riderPath/lib/intellij.rd.ide.model.generated.jar",
+        "$riderPath/lib/intellij.rd.client.jar",
+    ))
 }
 
 intellijPlatform {
@@ -82,7 +92,7 @@ intellijPlatformTesting {
             localPath = file(pycharmPath)
         }
         register("runRider") {
-            localPath = file("D:/JetBrains/Rider")
+            localPath = file(riderPath)
         }
         register("runRubyMine") {
             localPath = file("D:/JetBrains/RubyMine")

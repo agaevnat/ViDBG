@@ -438,7 +438,8 @@ internal class CanvasLayout(
          * shrinking between steps never shifts the other columns.
          *
          * A card the user [moved] goes where it was left, but everything else is placed as if it
-         * hadn't moved: moving one card never rearranges the rest.
+         * hadn't moved: moving one card never rearranges the rest. Nor does expanding one: places
+         * are reserved for cards collapsed, an expanded card's body overlapping what lies below.
          */
         fun of(model: CanvasModel, m: Metrics, moved: Map<Any, Point>, expanded: Set<ObjectIdentity>): CanvasLayout {
             val cards = model.sections.flatMap { it.slots }
@@ -476,31 +477,35 @@ internal class CanvasLayout(
 
             val cursor = IntArray(columns) { m.pad }
             val objectBoxes = ArrayList<Box>(model.objects.size)
-            val objectHomes = ArrayList<Rectangle>(model.objects.size)
+            /** Where each object's card would be unmoved — its top: what its children line up with. */
+            val objectTops = IntArray(model.objects.size)
             model.objects.forEachIndexed { index, obj ->
-                val expandable = obj.fields.isNotEmpty()
-                val open = expandable && obj.identity in expanded
+                // Unread till expanded (on demand): expandable all the same — expanding it is what reads it.
+                val expandable = obj.fields.isNotEmpty() || obj.pending
+                val open = obj.fields.isNotEmpty() && obj.identity in expanded
                 val face = faceOf(obj, expandable)
                 val headerWidth = face.width(m)
                 val body = if (open) bodyOf(obj, headerWidth, m) else null
                 val width = body?.width ?: headerWidth
                 val height = m.cardHeight + (body?.height ?: 0)
 
+                // Level with the parent's header, expanded or not — never with the row leading here,
+                // which exists only while the parent is expanded: expanding it mustn't move its children.
                 val alignY = if (obj.fromCard >= 0) {
                     cardHomes[obj.fromCard].let { it.y + it.height / 2 }
                 } else {
-                    val parentHome = objectHomes[obj.fromObject]
-                    val row = objectBoxes[obj.fromObject].rows.firstOrNull { it.target == index || it.keyTarget == index }
-                    if (row != null) parentHome.y + row.y + m.rowHeight / 2 else parentHome.y + m.cardHeight / 2
+                    objectTops[obj.fromObject] + m.cardHeight / 2
                 }
                 val top = max(cursor[obj.column], alignY - m.cardHeight / 2)
                 val home = Rectangle(columnX[obj.column], top, width, height)
-                cursor[obj.column] = top + height + m.gap
+                // Stacked as if collapsed: expanding a card grows it over what's below, rather than
+                // shifting cards that never moved — wherever the expanded one itself was moved to.
+                cursor[obj.column] = top + m.cardHeight + m.gap
                 val box = Box(
                     placed(home, moved[obj.identity]), face.fitted(width, m), obj.identity, obj.identity, obj.identity,
                     tooltipOf(obj), expandable, open, body?.rows.orEmpty(), m,
                 )
-                objectHomes += home
+                objectTops[index] = top
                 objectBoxes += box
                 boxes += box
             }

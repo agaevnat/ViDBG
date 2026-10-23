@@ -228,10 +228,11 @@ class GroupValue(private val group: XValueGroup) : XNamedValue(group.name) {
 
 /**
  * Where a frame's variables are, for identities by path ([pathIdentity]): its thread, its depth
- * in the stack, and its function ([key]: the scene key — Delve's is the function's name). A
- * `point` of another function, thread or recursive call is another variable.
+ * from the stack's bottom — the same for a call while others come and go above it — and its
+ * function ([key]: the scene key). A `point` of another function, thread or recursive call is
+ * another variable.
  */
-fun pathOf(thread: String, depth: Int, key: Any?): Long = childPath(childPath(depth.toLong(), thread), key.toString())
+fun pathOf(thread: String, fromBottom: Int, key: Any?): Long = childPath(childPath(fromBottom.toLong(), thread), key.toString())
 
 /** Globals are the same variables seen from any frame. */
 private val GLOBALS_PATH = childPath(0, "Globals")
@@ -352,7 +353,10 @@ private fun resolveValues(
         val declared by lazy { enricher?.kindOf(xValue) ?: ValueKind.OTHER }
 
         fun resolved(type: String?, value: String, kind: ValueKind) = Resolved(
-            VariableSnapshot(name, if (enricher != null) enricher.displayType(xValue, type) else type, value, scope, identity = null, kind = kind),
+            VariableSnapshot(
+                name, if (enricher != null) enricher.displayType(xValue, type) else type, value, scope, identity = null, kind = kind,
+                deferred = enricher?.isDeferred(xValue) == true,
+            ),
             xValue,
         )
 

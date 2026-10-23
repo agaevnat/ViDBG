@@ -51,6 +51,8 @@ internal fun SessionGraph.scan(
     fun admit(candidates: List<Resolved>, depth: Int, into: MutableList<Hop>) {
         for (candidate in candidates) {
             val identity = candidate.snapshot.identity ?: continue
+            // Read on demand only: its card expanded (shown till then as a card to expand, unread).
+            if (candidate.snapshot.deferred && identity !in opened) continue
             // A node only for what will be read: a leaf (String, box) or an object past the budget has nothing to keep.
             if (budget > 0 && candidate.isExpandable(enricher) && seen.add(identity)) {
                 nodes.computeIfAbsent(identity) { GraphNode(it) }
@@ -84,7 +86,8 @@ internal fun SessionGraph.scan(
             level(next)
         }
         toRead.forEachIndexed { index, hop ->
-            read(nodes.getValue(hop.value.snapshot.identity!!), hop.value.xValue!!, pauseNo, enricher, frame) { join.put(index, Unit) }
+            val node = nodes.getValue(hop.value.snapshot.identity!!)
+            read(node, hop.value.xValue!!, pauseNo, enricher, frame, deferred = hop.value.snapshot.deferred) { join.put(index, Unit) }
         }
     }
 
@@ -102,9 +105,22 @@ private class Hop(val value: Resolved, val depth: Int)
 private fun GraphNode.isWrapper(): Boolean =
     fields.singleOrNull()?.target?.let { it.typeName != identity.typeName } == true
 
-private fun SessionGraph.read(node: GraphNode, value: XValue, pauseNo: Int, enricher: ValueEnricher?, frame: XStackFrame?, done: () -> Unit) {
+/**
+ * [deferred]: the node is read on demand ([org.vidbg.snapshot.VariableSnapshot.deferred]) — and so
+ * is everything reached through it: a level per card expanded, never the scan's way down.
+ */
+private fun SessionGraph.read(
+    node: GraphNode,
+    value: XValue,
+    pauseNo: Int,
+    enricher: ValueEnricher?,
+    frame: XStackFrame?,
+    deferred: Boolean,
+    done: () -> Unit,
+) {
     // Its id as its children's path: only read when no adapter identifies them (see collectVariables).
-    value.collectVariables(enricher, path = node.identity.id, frame = frame) { children ->
+    value.collectVariables(enricher, path = node.identity.id, frame = frame) { read ->
+        val children = if (!deferred) read else read.map { if (it.snapshot.deferred) it else Resolved(it.snapshot.copy(deferred = true), it.xValue) }
         // A scan outliving its pause must not write last pause's values over the new one's.
         if (pause == pauseNo) node.recordRead(children, pauseNo)
         done()

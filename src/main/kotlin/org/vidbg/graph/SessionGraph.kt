@@ -83,7 +83,10 @@ internal class GraphNode(val identity: ObjectIdentity) {
     /** Once per pause at most: scans claim a node before reading it. */
     fun recordRead(read: List<Resolved>, pauseNo: Int) {
         val fresh = read.map {
-            GraphField(it.snapshot.name, it.snapshot.type, it.snapshot.value, it.snapshot.identity, it.snapshot.kind, group = it.xValue is GroupValue)
+            GraphField(
+                it.snapshot.name, it.snapshot.type, it.snapshot.value, it.snapshot.identity, it.snapshot.kind,
+                group = it.xValue is GroupValue, deferred = it.snapshot.deferred,
+            )
         }
         diff = diff(fresh, fields.takeIf { lastReadPause >= 0 }, GraphField::name) { before, now ->
             before.value != now.value || before.target != now.target
@@ -94,7 +97,10 @@ internal class GraphNode(val identity: ObjectIdentity) {
     }
 }
 
-/** [group]: it leads to a group of internals ([GroupValue]) — shown only on demand. */
+/**
+ * [group]: it leads to a group of internals ([GroupValue]) — shown only on demand. [deferred]: its
+ * target is read only once its card is expanded — till then, a card to expand.
+ */
 internal class GraphField(
     val name: String,
     val type: String?,
@@ -102,6 +108,7 @@ internal class GraphField(
     val target: ObjectIdentity?,
     val kind: ValueKind,
     val group: Boolean = false,
+    val deferred: Boolean = false,
 )
 
 /** Group ("Static") plus name: the same name may appear in two groups of one frame. */

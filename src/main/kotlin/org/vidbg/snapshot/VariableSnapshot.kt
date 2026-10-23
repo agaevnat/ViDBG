@@ -25,6 +25,8 @@ data class VariableSnapshot(
     val storage: Storage = Storage.LOCAL,
     /** Roots only: the variable's own memory (see [org.vidbg.enrich.Located.self]) — what a pointer to it points at. */
     val self: ObjectIdentity? = null,
+    /** Its object is read only once its card is expanded ([org.vidbg.enrich.ValueEnricher.isDeferred]). */
+    val deferred: Boolean = false,
 )
 
 /** [REMOVED] rows carry the last value seen before the variable, field or element disappeared. */

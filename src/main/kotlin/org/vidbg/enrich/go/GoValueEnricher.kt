@@ -64,10 +64,10 @@ class GoValueEnricher : ValueEnricher {
         val file = frame.sourcePosition?.file ?: return emptyList()
         return ReadAction.computeBlocking<List<GlobalDeclaration>, RuntimeException> {
             val goFile = PsiManager.getInstance(project).findFile(file) as? GoFile ?: return@computeBlocking emptyList()
-            val pkg = goFile.canonicalPackageName ?: goFile.packageName
             goFile.vars.mapNotNull { variable ->
                 val name = variable.name?.takeUnless { it == "_" } ?: return@mapNotNull null
-                GlobalDeclaration(name, name, key = "$pkg.$name", isConstant = false, storage = Storage.GLOBAL)
+                // The key only tells declarations apart for the session: the file and the name do.
+                GlobalDeclaration(name, name, key = "${file.path}:$name", isConstant = false, storage = Storage.GLOBAL)
             }
         }
     }

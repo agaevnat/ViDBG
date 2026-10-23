@@ -14,6 +14,7 @@
     <depends optional="true" config-file="vidbg-php.xml">com.jetbrains.php</depends>
     <depends optional="true" config-file="vidbg-python.xml">PythonCore</depends>
     <depends optional="true" config-file="vidbg-python-dap.xml">intellij.python.dap.plugin</depends>
+    <depends optional="true" config-file="vidbg-dotnet.xml">com.intellij.modules.rider</depends>
 
     <extensionPoints>
         <extensionPoint qualifiedName="org.vidbg.valueEnricher" interface="org.vidbg.enrich.ValueEnricher"/>

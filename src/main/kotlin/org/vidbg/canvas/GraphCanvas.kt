@@ -356,7 +356,11 @@ class GraphCanvas : JComponent() {
     }
 
     private fun groupChanged() {
-        groupKeys = if (group.isEmpty()) emptySet() else layout.boxes.filter { it.placeKey in group }.mapTo(HashSet()) { it.key }
+        val selected = layout.boxes.filter { it.placeKey in group || selectedRow != null && it.key == selectedRow?.identity }
+        groupKeys = if (group.isEmpty()) emptySet() else selected.filter { it.placeKey in group }.mapTo(HashSet()) { it.key }
+        // The selection over every other card, as its arrows are: picked, not only once dragged — and
+        // after every layout too, which deals the cards out in their own order again.
+        selected.forEach(layout::raise)
         repaint()
     }
 

@@ -38,7 +38,7 @@ class CidrValueEnricher : ValueEnricher {
     // which `main` and a function it steps into would share. A recursive call is its caller's scene.
     override fun sceneKeyOf(stack: XExecutionStack, frame: XStackFrame): Any? {
         val cidrFrame = frame as? CidrStackFrame ?: return null
-        return cidrFrame.threadId to (cidrFrame.frame.function ?: return null)
+        return cidrFrame.threadId to cidrFrame.frame.function
     }
 
     /**
@@ -296,7 +296,7 @@ class CidrValueEnricher : ValueEnricher {
      * Runs on the debugger's command thread, as does every other access to the cache.
      */
     private fun rootAddresses(values: List<CidrPhysicalValue>, driver: DebuggerDriver): List<Long?> {
-        val stackFrame = values[0].frame ?: return values.map { evaluateAddress(it, driver) }
+        val stackFrame = values[0].frame
         val frame = stackFrame.frame
         val key = FrameKey(stackFrame.threadId, frame.index, frame.function)
         val cache = frameCache(values[0].process)
