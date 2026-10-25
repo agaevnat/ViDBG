@@ -358,11 +358,12 @@ class GraphCanvas : JComponent() {
     private fun groupChanged() {
         val selected = layout.boxes.filter { it.placeKey in group || selectedRow != null && it.key == selectedRow?.identity }
         groupKeys = if (group.isEmpty()) emptySet() else selected.filter { it.placeKey in group }.mapTo(HashSet()) { it.key }
-        // The selection over every other card, as its arrows are: picked, not only once dragged — and
+        // Picked, a card comes over every other, its arrows with it, and stays there once let go —
         // after every layout too, which deals the cards out in their own order again.
         selected.forEach(layout::raise)
         repaint()
     }
+
 
     // Fonts and scale follow the theme and IDE zoom: measure again on every change.
     override fun updateUI() {
@@ -440,13 +441,19 @@ class GraphCanvas : JComponent() {
                 }
             }
 
-            // Edges under the cards: an arrow ends at a card's border, not across its text.
-            for (edge in layout.edges) {
-                if (!isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = false)
-            }
+            // Card by card, in their order, each with its arrows just under it: an arrow goes with the
+            // upper of its two cards — over every card below that one, under it (it ends at its border,
+            // not across its text). A raised card brings its arrows up with it.
+            val order = HashMap<Box, Int>(layout.boxes.size * 2)
+            layout.boxes.forEachIndexed { i, box -> order[box] = i }
             // A card's anchor dots stick out of it by half their size.
             val dot = m.anchor / 2.0
-            for (box in layout.boxes) {
+            layout.boxes.forEachIndexed { i, box ->
+                for (edge in box.edges) {
+                    val other = if (edge.from === box) edge.to else edge.from
+                    if ((order[other] ?: -1) > i) continue // the other card is the upper: drawn with it
+                    if (!isHighlighted(edge) && clip.intersects(edge.bounds)) paintEdge(g, edge, m, highlighted = false)
+                }
                 val r = box.rect
                 if (clip.intersects(r.x - dot, r.y - dot, r.width + 2 * dot, r.height + 2 * dot)) paintBox(g, box, m, detailed, clip)
             }

@@ -391,7 +391,7 @@ internal data class RootPlace(val section: Int, val name: String)
 private class Body(val rows: List<Row>, val width: Int, val height: Int)
 
 internal class CanvasLayout(
-    /** In paint order: later cards are drawn over — and hit before — earlier ones. */
+    /** In paint order: later cards are drawn over — and hit before — earlier ones; arrows go with their cards. */
     private val boxList: MutableList<Box>,
     val titles: List<Title>,
     val edges: List<Edge>,
@@ -406,7 +406,7 @@ internal class CanvasLayout(
     /** The object's own card when there is one, else a root card showing it. */
     fun boxOf(identity: ObjectIdentity): Box? = boxList.lastOrNull { it.identity == identity }
 
-    /** On top of every other card — the one being dragged must never slide under the rest. */
+    /** On top of every other card, its arrows with it — and stays there: selected, or dragged. */
     fun raise(box: Box) {
         if (boxList.remove(box)) boxList += box
     }
