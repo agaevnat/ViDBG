@@ -29,6 +29,8 @@ GoLand, PyCharm, PhpStorm, RubyMine, Rider (.NET) and WebStorm (JavaScript/TypeS
     <depends optional="true" config-file="vidbg-go.xml">org.jetbrains.plugins.go</depends>
     <depends optional="true" config-file="vidbg-php.xml">com.jetbrains.php</depends>
     <depends optional="true" config-file="vidbg-python.xml">PythonCore</depends>
+    <!-- PyCharm's DAP debugger — also bundled where the Python plugin isn't (PhpStorm, RubyMine):
+         its adapter reads the Python PSI only through vidbg-python.xml's service. -->
     <depends optional="true" config-file="vidbg-python-dap.xml">intellij.python.dap.plugin</depends>
     <depends optional="true" config-file="vidbg-dotnet.xml">com.intellij.modules.rider</depends>
     <depends optional="true" config-file="vidbg-ruby.xml">org.jetbrains.plugins.ruby</depends>

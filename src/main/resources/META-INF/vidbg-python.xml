@@ -1,5 +1,10 @@
 <!-- Loaded only when the Python plugin is present (see the optional dependency in plugin.xml). -->
 <idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- The Python PSI, for the DAP adapter (vidbg-python-dap.xml): registered only where the Python plugin is. -->
+        <applicationService serviceInterface="org.vidbg.enrich.python.PythonSource"
+                            serviceImplementation="org.vidbg.enrich.python.PythonPsiSource"/>
+    </extensions>
     <extensions defaultExtensionNs="org.vidbg">
         <valueEnricher implementation="org.vidbg.enrich.python.PythonValueEnricher"/>
     </extensions>

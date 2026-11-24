@@ -3,14 +3,12 @@ package org.vidbg
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
 import com.intellij.ide.DataManager
-import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.diagnostic.ErrorReportSubmitter
 import com.intellij.openapi.diagnostic.IdeaLoggingEvent
 import com.intellij.openapi.diagnostic.SubmittedReportInfo
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
@@ -75,8 +73,10 @@ internal object GitHubIssue {
     private fun encode(text: String) = URLEncoder.encode(text, StandardCharsets.UTF_8)
 }
 
-/** This plugin's version as installed (set in the build: `version`). */
-internal val pluginVersion: String by lazy { PluginManagerCore.getPlugin(PluginId.getId("org.vidbg"))?.version ?: "?" }
+/** This plugin's version — the build's `version`, written into a resource as it's built: no platform API to ask. */
+internal val pluginVersion: String by lazy {
+    GitHubIssue::class.java.getResource("/vidbg-version.txt")?.readText()?.trim()?.takeIf { it.isNotEmpty() } ?: "?"
+}
 
 /** The tool window's own way to report a problem: a new issue on GitHub, filled in. */
 internal class ReportIssueAction : DumbAwareAction("Report an Issue on GitHub", null, AllIcons.Vcs.Vendors.Github) {

@@ -1,3 +1,5 @@
+import org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask
+
 plugins {
     kotlin("jvm") version "2.4.20"
     id("org.jetbrains.intellij.platform") version "2.19.0"
@@ -103,7 +105,11 @@ intellijPlatform {
     }
     // `verifyPlugin`: checked against the IDEs installed here — nothing downloaded — for API it
     // uses that an IDE lacks, internal or deprecated API, and anything the Marketplace would flag.
+    // Fails on what would break: a class or method an IDE lacks, an invalid descriptor. Internal and
+    // experimental API is reported, not failed on: the debuggers' own (watches, JDI threads, DAP
+    // values, JS scopes) has no public equivalent — each use is guarded, and goes quiet if it changes.
     pluginVerification {
+        failureLevel = listOf(VerifyPluginTask.FailureLevel.COMPATIBILITY_PROBLEMS, VerifyPluginTask.FailureLevel.INVALID_PLUGIN)
         ides {
             for (path in listOf(clionPath, golandPath, phpstormPath, pycharmPath, riderPath, rubyminePath, webstormPath, "D:/JetBrains/RustRover")) {
                 local(file(path))
@@ -157,6 +163,13 @@ intellijPlatformTesting {
 
 kotlin {
     jvmToolchain(25)
+}
+
+// The version into the one resource that carries it (see pluginVersion): only that file is expanded.
+tasks.processResources {
+    val version = project.version.toString()
+    inputs.property("version", version)
+    filesMatching("vidbg-version.txt") { expand("version" to version) }
 }
 
 tasks.test {

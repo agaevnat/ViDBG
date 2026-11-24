@@ -2,20 +2,14 @@ package org.vidbg.enrich.python
 
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.ProjectLocator
 import com.intellij.platform.dap.DapStructuredVariable
 import com.intellij.platform.dap.xdebugger.AbstractDapXValue
-import com.intellij.psi.PsiManager
-import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.python.dap.xdebugger.PythonDapDebugProcess
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XNamedValue
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
-import com.jetbrains.python.psi.PyFile
-import com.jetbrains.python.psi.PyFunction
-import com.jetbrains.python.psi.PyGlobalStatement
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
@@ -45,35 +39,9 @@ class PythonDapValueEnricher : ValueEnricher {
         return kindOfType(variable.type, container = variable is DapStructuredVariable)
     }
 
-    /**
-     * The module's own variables (`global_node`, globals) and its classes' attributes
-     * (`Registry.shared`, statics) declared in the frame's file. Read from the module's and the
-     * class's dicts — `globals()['x']`, `vars(globals()['C'])['x']` — so a local of the same name
-     * doesn't stand in, and no descriptor or `__getattr__` runs.
-     */
-    override fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> {
-        val position = frame.sourcePosition ?: return emptyList()
-        val file = position.file
-        return ReadAction.computeBlocking<List<GlobalDeclaration>, RuntimeException> {
-            val module = PsiManager.getInstance(project).findFile(file) as? PyFile ?: return@computeBlocking emptyList()
-            val prefix = file.path
-            // At the module's own level its variables are the frame's: listed there already.
-            val inFunction = PsiTreeUtil.getParentOfType(module.findElementAt(position.offset), PyFunction::class.java) != null
-            val globals = if (!inFunction) emptyList() else module.topLevelAttributes.mapNotNull { it.name }.filterNot(::isDunder).distinct().map { name ->
-                GlobalDeclaration("globals()[${quote(name)}]", name, "$prefix:$name", isConstant = false, storage = Storage.GLOBAL)
-            }
-            val statics = module.topLevelClasses.flatMap { cls ->
-                val className = cls.name ?: return@flatMap emptyList()
-                cls.classAttributes.mapNotNull { it.name }.filterNot(::isDunder).distinct().map { name ->
-                    GlobalDeclaration(
-                        "vars(globals()[${quote(className)}])[${quote(name)}]", "$className.$name", "$prefix:$className.$name",
-                        isConstant = false, storage = Storage.STATIC,
-                    )
-                }
-            }
-            globals + statics
-        }
-    }
+    /** The frame's file's globals and statics, from the Python plugin's PSI ([PythonSource]); none without it. */
+    override fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> =
+        PythonSource.get()?.globalDeclarationsOf(project, frame) ?: emptyList()
 
     override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
         val storageOf = if (roots && frame != null) storages.getOrPut(frame) { rootStorage(frame) } else { _ -> Storage.LOCAL }
@@ -104,24 +72,9 @@ class PythonDapValueEnricher : ValueEnricher {
         chunks.forEachIndexed { c, chunk -> ask(evaluator, frame, chunk.map { reach[it]!! }) { join.put(c, it) } }
     }
 
-    /**
-     * Where a root variable of [frame] lives: at a module's top level every variable is a global; in
-     * a function, what its `global x` statements name is (not a nested function's). Dunders
-     * (`__name__`, `__file__`) are the interpreter's, there in every module: not tinted.
-     */
-    private fun rootStorage(frame: XStackFrame): (String) -> Storage {
-        val position = frame.sourcePosition ?: return { Storage.LOCAL }
-        val project = ProjectLocator.getInstance().guessProjectForFile(position.file) ?: return { Storage.LOCAL }
-        val (module, bound) = ReadAction.computeBlocking<Pair<Boolean, Set<String>>, RuntimeException> {
-            val element = PsiManager.getInstance(project).findFile(position.file)?.findElementAt(position.offset)
-                ?: return@computeBlocking false to emptySet()
-            val function = PsiTreeUtil.getParentOfType(element, PyFunction::class.java) ?: return@computeBlocking true to emptySet()
-            false to PsiTreeUtil.findChildrenOfType(function, PyGlobalStatement::class.java)
-                .filter { PsiTreeUtil.getParentOfType(it, PyFunction::class.java) == function }
-                .flatMapTo(HashSet()) { statement -> statement.globals.mapNotNull { it.name } }
-        }
-        return { name -> if (!isDunder(name) && (module || name in bound)) Storage.GLOBAL else Storage.LOCAL }
-    }
+    /** Where a root variable of [frame] lives, from the Python plugin's PSI ([PythonSource]); a local without it. */
+    private fun rootStorage(frame: XStackFrame): (String) -> Storage =
+        PythonSource.get()?.rootStorage(frame) ?: { Storage.LOCAL }
 
     /**
      * The `id()` of each of [expressions], in one evaluation. Should one of them raise, the batch
@@ -149,11 +102,6 @@ class PythonDapValueEnricher : ValueEnricher {
     private companion object {
         /** Values per evaluation: its answer is a string, which the adapter may cut past some length. */
         const val CHUNK = 32
-
-        fun isDunder(name: String): Boolean = name.length > 4 && name.startsWith("__") && name.endsWith("__")
-
-        /** A Python string literal: `repr`-style single quotes, `\` and `'` escaped. */
-        fun quote(text: String): String = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
     }
 }
 
