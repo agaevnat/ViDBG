@@ -39,7 +39,9 @@ GoLand, PyCharm, PhpStorm, RubyMine, Rider (.NET) and WebStorm (JavaScript/TypeS
     </extensionPoints>
 
     <extensions defaultExtensionNs="com.intellij">
-        <toolWindow id="ViDBG" anchor="bottom" factoryClass="org.vidbg.ViDbgToolWindowFactory"/>
+        <!-- Its icon: the classic UI's 13×13; the new UI's 16×16 one (icons/expui) by the mapping. -->
+        <toolWindow id="ViDBG" anchor="bottom" icon="/icons/toolWindow.svg" factoryClass="org.vidbg.ViDbgToolWindowFactory"/>
+        <iconMapper mappingFile="ViDbgIconMappings.json"/>
         <errorHandler implementation="org.vidbg.ViDbgErrorReportSubmitter"/>
     </extensions>
 
