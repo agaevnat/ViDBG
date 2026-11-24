@@ -7,6 +7,7 @@ import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueKind
 import org.vidbg.graph.CanvasModel
+import org.vidbg.graph.RootKey
 import org.vidbg.graph.CanvasObject
 import org.vidbg.graph.CanvasSlot
 import org.vidbg.snapshot.Change
@@ -198,6 +199,9 @@ internal class Box(
     var rect = rect
         private set
 
+    /** Its height in the stack ([CanvasLayout.boxes]' order): a higher one is drawn over a lower one. */
+    var z = 0
+
     /** Every edge touching this card — all that a move of it has to reroute. */
     val edges = ArrayList<Edge>(2)
 
@@ -384,38 +388,53 @@ internal class Edge(val from: Box, val to: Box, val row: Row?, m: Metrics, priva
 
 internal class Title(val text: String, val x: Int, val baseline: Int)
 
-/** A root card's place key: its section and name — stable across pauses, unlike the card object. */
-internal data class RootPlace(val section: Int, val name: String)
-
 /** An expanded card's body: its rows, and the width and height it needs below the header. */
 private class Body(val rows: List<Row>, val width: Int, val height: Int)
 
 internal class CanvasLayout(
     /** In paint order: later cards are drawn over — and hit before — earlier ones; arrows go with their cards. */
     private val boxList: MutableList<Box>,
-    val titles: List<Title>,
     val edges: List<Edge>,
     val size: Dimension,
     val metrics: Metrics,
 ) {
     val boxes: List<Box> get() = boxList
 
-    /** Topmost first: objects are laid out after, and painted over, the root cards. */
-    fun hit(point: Point): Box? = boxList.lastOrNull { it.rect.contains(point) }
+    /** Above every card's [Box.z]: what a raised card gets — no renumbering the rest. */
+    private var top = 0
 
-    /** The object's own card when there is one, else a root card showing it. */
-    fun boxOf(identity: ObjectIdentity): Box? = boxList.lastOrNull { it.identity == identity }
+    init {
+        stacked()
+    }
 
     /** On top of every other card, its arrows with it — and stays there: selected, or dragged. */
     fun raise(box: Box) {
-        if (boxList.remove(box)) boxList += box
+        if (boxList.remove(box)) {
+            boxList += box
+            box.z = top++
+        }
     }
 
-    /** Moves [box] and reroutes its edges; returns the area to repaint — where they were and are now. */
-    fun move(box: Box, x: Int, y: Int): Rectangle {
+    /** Stacked as [rank] says, lowest first; equal ranks keep their laid-out order. */
+    fun restack(rank: (Box) -> Int) {
+        boxList.sortBy(rank)
+        stacked()
+    }
+
+    /** Each card's [Box.z] its place in the stack. */
+    private fun stacked() {
+        boxList.forEachIndexed { i, box -> box.z = i }
+        top = boxList.size
+    }
+
+    /**
+     * Moves [box] and reroutes its edges; returns the area to repaint — where they were and are now.
+     * Kept within the canvas — but past its left edge when not [keepIn]: on its way into the pool.
+     */
+    fun move(box: Box, x: Int, y: Int, keepIn: Boolean = true): Rectangle {
         val dirty = Rectangle(box.rect)
         for (edge in box.edges) dirty.add(edge.bounds)
-        box.moveTo(max(0, x), max(0, y), metrics)
+        box.moveTo(if (keepIn) max(0, x) else x, max(0, y), metrics)
         dirty.add(box.rect)
         for (edge in box.edges) {
             edge.route(metrics)
@@ -429,57 +448,53 @@ internal class CanvasLayout(
 
     companion object {
         /**
-         * Roots stacked by section in column 0; each object in its column, as close as that column
-         * allows to what reached it first — the pointer's row when that card is expanded, else the
-         * card; breadth-first order puts it earlier, so it's always placed already.
+         * Roots where the user put them ([moved]: dropped from the pool, or moved since); any other
+         * (put here by a double click) down the left side, in its order, at the first free place —
+         * no section titles: the pool has them. Each object next to the card that reached it first, wherever that card is:
+         * a step to its right, level with it — several, one under another — the first free place at or
+         * below that level. Breadth-first order puts the reaching card earlier, so it's always placed already.
          *
          * Each card is as wide as its text, capped (see [Face.width]); the tooltip has what the cap
-         * cuts. Columns, though, sit at fixed steps of the maximum width: one card growing or
-         * shrinking between steps never shifts the other columns.
+         * cuts. The step right, though, is fixed — the maximum width: one card growing or shrinking
+         * never shifts the cards beside it.
          *
-         * A card the user [moved] goes where it was left, but everything else is placed as if it
-         * hadn't moved: moving one card never rearranges the rest. Nor does expanding one: places
-         * are reserved for cards collapsed, an expanded card's body overlapping what lies below.
+         * A card the user [moved] goes where it was left; one not moved follows the card it hangs off,
+         * to the next layout. Expanding a card rearranges nothing: places are taken by cards as if
+         * collapsed, an expanded card's body overlapping what lies below.
          */
         fun of(model: CanvasModel, m: Metrics, moved: Map<Any, Point>, expanded: Set<ObjectIdentity>): CanvasLayout {
             val cards = model.sections.flatMap { it.slots }
             val cardFaces = cards.map(::faceOf)
-            val columns = (model.objects.maxOfOrNull { it.column } ?: 0) + 1
-            val columnX = IntArray(columns) { column -> m.pad + column * (m.maxWidth + m.columnGap) }
+            val step = m.maxWidth + m.columnGap
 
             val boxes = ArrayList<Box>(cards.size + model.objects.size)
-            val titles = ArrayList<Title>()
-            val cardBoxes = ArrayList<Box>(cards.size)
-            /** Where each card would be unmoved: what later cards line up with. */
-            val cardHomes = ArrayList<Rectangle>(cards.size)
-            var y = m.pad
-            var flat = 0
-            model.sections.forEachIndexed { sectionIndex, section ->
-                if (section.slots.isEmpty()) return@forEachIndexed
-                titles += Title(section.title, m.pad, y + m.titleMetrics.ascent)
-                y += m.titleMetrics.height + m.gap / 2
-                for (card in section.slots) {
-                    val face = cardFaces[flat++]
-                    val home = Rectangle(columnX[0], y, face.width(m), m.cardHeight)
-                    val placeKey = RootPlace(sectionIndex, card.name)
-                    val box = Box(
-                        // A plain variable is keyed by its own memory: what pointers to it point at, for highlighting.
-                        placed(home, moved[placeKey]), face.fitted(home.width, m), card.identity ?: card.self ?: card, placeKey,
-                        card.identity, tooltipOf(card), expandable = false, expanded = false, rows = emptyList(), m,
-                    )
-                    cardHomes += home
-                    cardBoxes += box
-                    boxes += box
-                    y += m.cardHeight + m.gap
+            /** Places taken so far, every card's as if collapsed: where no later card goes. */
+            val taken = ArrayList<Rectangle>(cards.size + model.objects.size)
+            val keys = ArrayList<RootKey>(cards.size)
+            model.sections.forEachIndexed { section, it -> it.slots.mapTo(keys) { slot -> RootKey(section, slot.name) } }
+            // Those put somewhere first, then the rest around them.
+            val rootRects = arrayOfNulls<Rectangle>(cards.size)
+            for (put in booleanArrayOf(true, false)) {
+                cards.indices.forEach { i ->
+                    val at = moved[keys[i]]
+                    if ((at != null) != put) return@forEach
+                    val width = cardFaces[i].width(m)
+                    val spot = if (at != null) Rectangle(at.x, at.y, width, m.cardHeight + m.gap) else Rectangle(m.pad, m.pad, width, m.cardHeight + m.gap).also { settle(it, taken) }
+                    taken += spot
+                    rootRects[i] = Rectangle(spot.x, spot.y, width, m.cardHeight)
                 }
-                y += m.sectionGap
+            }
+            val cardBoxes = cards.mapIndexed { i, card ->
+                val rect = rootRects[i]!!
+                // A plain variable is keyed by its own memory: what pointers to it point at, for highlighting.
+                Box(
+                    rect, cardFaces[i].fitted(rect.width, m), card.identity ?: card.self ?: card, keys[i],
+                    card.identity, tooltipOf(card), expandable = false, expanded = false, rows = emptyList(), m,
+                ).also { boxes += it }
             }
 
-            val cursor = IntArray(columns) { m.pad }
             val objectBoxes = ArrayList<Box>(model.objects.size)
-            /** Where each object's card would be unmoved — its top: what its children line up with. */
-            val objectTops = IntArray(model.objects.size)
-            model.objects.forEachIndexed { index, obj ->
+            for (obj in model.objects) {
                 // Unread till expanded (on demand): expandable all the same — expanding it is what reads it.
                 val expandable = obj.fields.isNotEmpty() || obj.pending
                 val open = obj.fields.isNotEmpty() && obj.identity in expanded
@@ -489,23 +504,18 @@ internal class CanvasLayout(
                 val width = body?.width ?: headerWidth
                 val height = m.cardHeight + (body?.height ?: 0)
 
-                // Level with the parent's header, expanded or not — never with the row leading here,
-                // which exists only while the parent is expanded: expanding it mustn't move its children.
-                val alignY = if (obj.fromCard >= 0) {
-                    cardHomes[obj.fromCard].let { it.y + it.height / 2 }
-                } else {
-                    objectTops[obj.fromObject] + m.cardHeight / 2
-                }
-                val top = max(cursor[obj.column], alignY - m.cardHeight / 2)
-                val home = Rectangle(columnX[obj.column], top, width, height)
-                // Stacked as if collapsed: expanding a card grows it over what's below, rather than
-                // shifting cards that never moved — wherever the expanded one itself was moved to.
-                cursor[obj.column] = top + m.cardHeight + m.gap
+                // A step right of the card that reached it, level with its header, expanded or not —
+                // never with the row leading here, which exists only while that card is expanded:
+                // expanding it mustn't move its children. Taken there: below what took it.
+                val parent = if (obj.fromCard >= 0) cardBoxes[obj.fromCard].rect else objectBoxes[obj.fromObject].rect
+                val spot = Rectangle(parent.x + step, parent.y, width, m.cardHeight + m.gap)
+                settle(spot, taken)
                 val box = Box(
-                    placed(home, moved[obj.identity]), face.fitted(width, m), obj.identity, obj.identity, obj.identity,
+                    placed(Rectangle(spot.x, spot.y, width, height), moved[obj.identity]), face.fitted(width, m), obj.identity, obj.identity, obj.identity,
                     tooltipOf(obj), expandable, open, body?.rows.orEmpty(), m,
                 )
-                objectTops[index] = top
+                // Where it is — its own place, if moved: as if collapsed, its body free to overlap what's below.
+                taken += Rectangle(box.rect.x, box.rect.y, width, m.cardHeight + m.gap)
                 objectBoxes += box
                 boxes += box
             }
@@ -543,12 +553,26 @@ internal class CanvasLayout(
 
             // Room on the right for edges looping back from the last column.
             val width = (boxes.maxOfOrNull { it.rect.x + it.rect.width } ?: 0) + m.columnGap
-            val height = max(y, (boxes.maxOfOrNull { it.rect.y + it.rect.height } ?: 0) + m.pad)
-            return CanvasLayout(boxes, titles, edges, Dimension(width, height), m)
+            val height = (boxes.maxOfOrNull { it.rect.y + it.rect.height } ?: 0) + m.pad
+            return CanvasLayout(boxes, edges, Dimension(width, height), m)
         }
 
         private fun placed(home: Rectangle, at: Point?): Rectangle =
             if (at == null) home else Rectangle(at.x, at.y, home.width, home.height)
+
+        /** [spot] moved down past every place [taken] it overlaps — to the first free one at or below where it was. */
+        private fun settle(spot: Rectangle, taken: List<Rectangle>) {
+            var moved = true
+            while (moved) {
+                moved = false
+                for (place in taken) {
+                    if (place.intersects(spot)) {
+                        spot.y = place.y + place.height
+                        moved = true
+                    }
+                }
+            }
+        }
 
         /**
          * Elements that are all plain values (no pointer among them) pack into a grid, row after

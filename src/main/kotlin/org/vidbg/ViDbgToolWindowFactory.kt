@@ -17,7 +17,8 @@ class ViDbgToolWindowFactory : ToolWindowFactory {
         panel.bindSceneSelection { index -> state.selectScene(index) }
         panel.bindFrameSelection { depth -> state.selectFrame(depth) }
         state.openedObjects = panel::expandedObjects
-        panel.bindExpansion { state.expansionChanged() }
+        state.placedRoots = panel::placedRoots
+        panel.bindCanvasChanges { state.canvasChanged() }
         // Hidden tool window, other tab, collapsed stripe: nothing is read from the debugger then.
         panel.addHierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) state.setVisible(panel.isShowing)
@@ -25,5 +26,6 @@ class ViDbgToolWindowFactory : ToolWindowFactory {
 
         val content = ContentFactory.getInstance().createContent(panel, "", false)
         toolWindow.contentManager.addContent(content)
+        toolWindow.setTitleActions(listOf(ReportIssueAction()))
     }
 }

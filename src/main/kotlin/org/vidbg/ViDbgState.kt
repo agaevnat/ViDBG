@@ -13,15 +13,13 @@ import com.intellij.xdebugger.XExpression
 import com.intellij.xdebugger.impl.XDebugSessionImpl
 import com.intellij.xdebugger.impl.XDebuggerWatchesManagerImpl
 import com.intellij.xdebugger.frame.XStackFrame
-import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
-import org.vidbg.enrich.ThreadLocks
 import org.vidbg.enrich.ValueEnricher
 import org.vidbg.graph.CanvasModel
+import org.vidbg.graph.RootKey
 import org.vidbg.graph.RootSection
 import org.vidbg.graph.canvas
-import org.vidbg.graph.rows
 import org.vidbg.graph.scan
 import org.vidbg.scene.Scene
 import org.vidbg.scene.SceneFrame
@@ -30,7 +28,6 @@ import org.vidbg.scene.platformKeyOf
 import org.vidbg.scene.sceneFrame
 import org.vidbg.snapshot.Join
 import org.vidbg.snapshot.Resolved
-import org.vidbg.snapshot.VariableSnapshot
 import org.vidbg.snapshot.collectGlobals
 import org.vidbg.snapshot.collectVariables
 import org.vidbg.snapshot.collectWatches
@@ -61,7 +58,8 @@ class ViDbgState(private val project: Project) : Disposable {
             if (value != null && scenes.isNotEmpty()) runOnEdt { value(scenes, selected, selectedFrame) }
         }
 
-    var onViewChanged: ((SceneView) -> Unit)? = null
+    /** What the panel shows for the selected frame: the canvas, and the pool in it. */
+    var onViewChanged: ((CanvasModel) -> Unit)? = null
         set(value) {
             field = value
             value?.let { callback -> runOnEdt { callback(view) } }
@@ -73,8 +71,11 @@ class ViDbgState(private val project: Project) : Disposable {
     /** The objects whose cards are expanded on the canvas: their pointers' targets are read on every scan (see [scan]). */
     var openedObjects: () -> Set<ObjectIdentity> = { emptySet() }
 
+    /** The variables on the canvas of a scene (by its key): only their graphs are read (see [scan]). */
+    var placedRoots: (Any?) -> Set<RootKey> = { emptySet() }
+
     private var scenes: List<Scene> = emptyList()
-    private var view = SceneView.EMPTY
+    private var view = CanvasModel.EMPTY
     private var source: PauseSource? = null
     private var pause = PauseCache()
     private var selected = 0
@@ -135,7 +136,7 @@ class ViDbgState(private val project: Project) : Disposable {
         onResumed()
         latestRequest++ // a scan still finishing must not bring the old view back
         scenes = emptyList()
-        view = SceneView.EMPTY
+        view = CanvasModel.EMPTY
         pause = PauseCache()
         onScenesChanged?.invoke(scenes, 0, 0)
         onViewChanged?.invoke(view)
@@ -167,12 +168,13 @@ class ViDbgState(private val project: Project) : Disposable {
     fun selectFrame(depth: Int) = select(selected, depth, followInIde = true)
 
     /**
-     * A card expanded or collapsed: the shown frame is scanned and projected again. Expanded, a
-     * pointer of it leading past what was read gets its target read — a card further; a group of
-     * internals shows, or hides. The scan reads nothing it read already: past that, only the
-     * projection is redone.
+     * A card expanded or collapsed, or a variable put on the canvas or back into the pool: the shown
+     * frame is scanned and projected again. Expanded, a pointer of it leading past what was read
+     * gets its target read — a card further; a group of internals shows, or hides. Put on the
+     * canvas, a variable's graph is read. The scan reads nothing it read already: past that, only
+     * the projection is redone.
      */
-    fun expansionChanged() = runOnEdt {
+    fun canvasChanged() = runOnEdt {
         val source = source ?: return@runOnEdt
         val ref = FrameRef(selected, selectedFrame)
         val roots = pause.roots[ref] ?: return@runOnEdt
@@ -258,9 +260,7 @@ class ViDbgState(private val project: Project) : Disposable {
     }
 
     private fun load(request: Int, pause: PauseCache, ref: FrameRef, frame: SceneFrame, source: PauseSource) {
-        findLocks(source, pause, ref.scene)
-        findReferrers(source, pause, ref, frame)
-        if (pause.rows.containsKey(ref)) {
+        if (pause.canvas.containsKey(ref)) {
             show(request, pause, ref)
             return
         }
@@ -332,7 +332,7 @@ class ViDbgState(private val project: Project) : Disposable {
         // Still being read (with the old list): the next tick finds the change again.
         val roots = pause.roots[ref] ?: return
         watched = expressions
-        for (cache in listOf(pause.rows, pause.canvas, pause.roots)) cache.keys.removeIf { it != ref }
+        for (cache in listOf(pause.canvas, pause.roots)) cache.keys.removeIf { it != ref }
         val pause = pause
         val request = latestRequest
         roots.frame.frame.collectWatches(watches, source.enricher, roots.path) { values ->
@@ -346,55 +346,22 @@ class ViDbgState(private val project: Project) : Disposable {
         }
     }
 
-    /** The graph from [roots] — with the cards expanded on the canvas opened further — projected for the canvas and the inspector. */
+    /**
+     * The graph from [roots] on the canvas — with the cards expanded there opened further —
+     * projected for the canvas. A variable in the pool isn't read past its own value.
+     */
     private fun scan(request: Int, pause: PauseCache, ref: FrameRef, roots: FrameRoots, source: PauseSource) {
         pause.roots[ref] = roots
         val graph = source.caches.graph
         val pauseNo = graph.pause
         val opened = openedObjects()
+        val placed = placedRoots(roots.frame.key)
+        val onCanvas = roots.sections.flatMapIndexed { i, section -> section.roots.filter { RootKey(i, it.snapshot.name) in placed } }
         enqueueScan { done ->
-            graph.scan(pauseNo, roots.sections.flatMap { it.roots }, source.enricher, roots.frame.frame, opened) {
-                // Canvas first: show() fires on rows, and must find the canvas already there.
-                pause.canvas[ref] = graph.canvas(roots.sections, pauseNo, roots.frame.key, opened)
-                pause.rows[ref] = graph.rows(roots.sections, pauseNo)
+            graph.scan(pauseNo, onCanvas, source.enricher, roots.frame.frame, opened) {
+                pause.canvas[ref] = graph.canvas(roots.sections, pauseNo, roots.frame.key, opened, placed)
                 show(request, pause, ref)
                 done()
-            }
-        }
-    }
-
-    /**
-     * A full heap walk (see [ValueEnricher.referrersOf]), so only for a frame actually shown, once
-     * per pause. Queued behind the frame's own reads; the answer joins its rows whenever it arrives.
-     */
-    private fun findReferrers(source: PauseSource, pause: PauseCache, ref: FrameRef, frame: SceneFrame) {
-        val enricher = source.enricher ?: return
-        if (!pause.referrersRequested.add(ref)) return
-
-        enricher.referrersOf(source.process, frame.frame, MAX_REFERRERS) { found ->
-            pause.referrers[ref] = when {
-                found == null -> listOf(note("unavailable: no `this` here, or the debugger can't tell"))
-                found.isEmpty() -> listOf(note("none found"))
-                else -> found.asSnapshots(REFERRERS_SCOPE)
-            }
-            runOnEdt { if (pause === this.pause && selected == ref.scene && selectedFrame == ref.depth) show(latestRequest, pause, ref) }
-        }
-    }
-
-    /**
-     * A thread's locks, when not read with its scene (only blocked threads' are, for deadlocks):
-     * one round trip, for a thread actually shown, once per pause. They join its rows on arrival.
-     */
-    private fun findLocks(source: PauseSource, pause: PauseCache, index: Int) {
-        val enricher = source.enricher ?: return
-        val scene = scenes.getOrNull(index) ?: return
-        if (scene.locks != null || !pause.locksRequested.add(index)) return
-
-        enricher.onDebuggerThread(source.process) {
-            val locks = enricher.locksOf(source.process, scene.stack)
-            runOnEdt {
-                pause.locks[index] = locks
-                if (pause === this.pause && selected == index) show(latestRequest, pause, FrameRef(index, selectedFrame))
             }
         }
     }
@@ -441,29 +408,9 @@ class ViDbgState(private val project: Project) : Disposable {
     /** Only the latest selection reaches the panel — rapid switching or a new pause supersedes it. */
     private fun show(request: Int, pause: PauseCache, ref: FrameRef) = runOnEdt {
         if (request != latestRequest) return@runOnEdt
-        val rows = pause.rows[ref] ?: return@runOnEdt
-        val scene = scenes.getOrNull(ref.scene) ?: return@runOnEdt
-        val locks = scene.locks ?: pause.locks[ref.scene] ?: ThreadLocks.NONE
-        view = SceneView(scene.headerRows(locks) + pause.referrers[ref].orEmpty() + rows, pause.canvas[ref] ?: CanvasModel.EMPTY)
+        view = pause.canvas[ref] ?: return@runOnEdt
         onViewChanged?.invoke(view)
     }
-
-    /**
-     * The deadlock first (`main → Thread-0 → main`: each blocked on a lock the next one holds),
-     * carrying the lock this thread is blocked on — selecting it highlights that lock's rows.
-     * Both are the thread's, so shown whichever of its frames is.
-     */
-    private fun Scene.headerRows(locks: ThreadLocks): List<VariableSnapshot> {
-        val lockRows = (locks.owned + listOfNotNull(locks.blockedOn, locks.waitingOn)).asSnapshots("Locks")
-        if (deadlock.isEmpty()) return lockRows
-        val cycle = (deadlock + deadlock.first()).joinToString(" → ")
-        return listOf(VariableSnapshot(cycle, type = null, value = "", scope = "Deadlock", identity = locks.blockedOn?.identity)) + lockRows
-    }
-
-    private fun List<FormattedEntry>.asSnapshots(scope: String): List<VariableSnapshot> =
-        map { entry -> VariableSnapshot(entry.name, entry.type, entry.value, scope, entry.identity) }
-
-    private fun note(text: String) = VariableSnapshot(text, type = null, value = "", scope = REFERRERS_SCOPE, identity = null)
 
     private fun runOnEdt(action: () -> Unit) {
         val application = ApplicationManager.getApplication()
@@ -473,15 +420,6 @@ class ViDbgState(private val project: Project) : Disposable {
 
 private const val SCAN_TIMEOUT_SECONDS = 10L
 private const val WATCH_POLL_MS = 1000
-private const val MAX_REFERRERS = 5
-private const val REFERRERS_SCOPE = "Referrers of this"
-
-/** What the panel shows for the selected frame: the inspector's rows and the canvas. */
-class SceneView(val rows: List<VariableSnapshot>, val canvas: CanvasModel) {
-    companion object {
-        val EMPTY = SceneView(emptyList(), CanvasModel.EMPTY)
-    }
-}
 
 /** Where a pause came from — enough to read it later, while it lasts. */
 private class PauseSource(
@@ -505,23 +443,12 @@ private data class GlobalsScope(val file: VirtualFile)
 
 /** Everything read during one pause. Valid only while the VM stays suspended; replaced wholesale on the next pause. */
 private class PauseCache {
-    val rows = ConcurrentHashMap<FrameRef, List<VariableSnapshot>>()
     val canvas = ConcurrentHashMap<FrameRef, CanvasModel>()
     val globals = ConcurrentHashMap<VirtualFile, List<Resolved>>()
-    val referrers = ConcurrentHashMap<FrameRef, List<VariableSnapshot>>()
 
     /** What a shown frame's scan started from: to scan again, further, when a card is expanded. */
     val roots = ConcurrentHashMap<FrameRef, FrameRoots>()
 
     /** Frames below the top, resolved when first picked. */
     val frames = ConcurrentHashMap<FrameRef, SceneFrame>()
-
-    /** Threads' locks read when shown, by scene. */
-    val locks = ConcurrentHashMap<Int, ThreadLocks>()
-
-    /** EDT only. */
-    val referrersRequested = HashSet<FrameRef>()
-
-    /** EDT only. */
-    val locksRequested = HashSet<Int>()
 }

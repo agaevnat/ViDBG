@@ -197,11 +197,15 @@ private fun XValueContainer.collectScoped(
                 val name = children.getName(i)
                 if (name.isNotBlank()) allEntries += name to children.getValue(i)
             }
-            // A frame's groups ("Static") are its variables, filed apart: listed with them. A value's
-            // ("Special Variables": `__class__`, `__dict__`, methods…) are its internals: one more
-            // field, a card of its own, read only on demand — not dozens of fields of every object.
+            // A frame's groups ("Static", JS's "Module") are its variables, filed apart: listed with
+            // them. A value's ("Special Variables": `__class__`, `__dict__`, methods…) are its
+            // internals: one more field, a card of its own, read only on demand — not dozens of fields
+            // of every object. So is a group inside a frame's group that the debugger keeps collapsed
+            // (JS's "Functions" in "Module": every import), and a frame's group that is the runtime's
+            // ([ValueEnricher.isCollapsedScope]): one root card, read once expanded.
             for (group in children.topGroups + children.bottomGroups) {
-                if (roots) allGroups += group else allEntries += group.name to GroupValue(group)
+                val spread = roots && if (scope == null) enricher?.isCollapsedScope(group) != true else group.isAutoExpand
+                if (spread) allGroups += group else allEntries += group.name to GroupValue(group)
             }
             if (last) finish(complete = true)
         }
@@ -355,7 +359,8 @@ private fun resolveValues(
         fun resolved(type: String?, value: String, kind: ValueKind) = Resolved(
             VariableSnapshot(
                 name, if (enricher != null) enricher.displayType(xValue, type) else type, value, scope, identity = null, kind = kind,
-                deferred = enricher?.isDeferred(xValue) == true,
+                // A root group (see collectScoped): read only once its card is expanded.
+                deferred = roots && xValue is GroupValue || enricher?.isDeferred(xValue) == true,
             ),
             xValue,
         )

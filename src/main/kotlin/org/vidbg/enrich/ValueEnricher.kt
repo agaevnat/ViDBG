@@ -6,6 +6,7 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
+import com.intellij.xdebugger.frame.XValueGroup
 
 /**
  * Identity of an object in the debugged program — the dedup and diff key of the object graph.
@@ -59,13 +60,12 @@ data class FormattedEntry(
 )
 
 /**
- * A thread's locks. [blockedOn]: a lock it's trying to acquire, held by another thread — the
- * edge deadlock detection follows. [waitingOn]: a lock it released to wait for a signal on
- * (JVM: inside Object.wait()); no one blocks it from taking the lock, so it's no such edge.
+ * A blocked thread's locks, as deadlock detection needs them: the ones it holds ([owned]), and
+ * [blockedOn] — the one it's trying to acquire, held by another thread: the edge a deadlock follows.
  */
-data class ThreadLocks(val owned: List<FormattedEntry>, val blockedOn: FormattedEntry?, val waitingOn: FormattedEntry?) {
+data class ThreadLocks(val owned: List<ObjectIdentity>, val blockedOn: ObjectIdentity?) {
     companion object {
-        val NONE = ThreadLocks(emptyList(), null, null)
+        val NONE = ThreadLocks(emptyList(), null)
     }
 }
 
@@ -151,6 +151,13 @@ interface ValueEnricher {
     fun isDeferred(value: XValue): Boolean = false
 
     /**
+     * True for a frame's group of variables shown as one card, read once expanded, rather than
+     * spread out as variables: a scope that's the runtime's, not the code's (JS's Global — all of
+     * `globalThis`). A group inside a frame's group follows the debugger's own default instead.
+     */
+    fun isCollapsedScope(group: XValueGroup): Boolean = false
+
+    /**
      * True for a frame child that isn't a variable but an expression the debugger evaluated on
      * its own because the current line uses it (JVM: `ring.value` in `ring.value++`). Listed with
      * the locals yet not one of them, so it's shown apart and after them.
@@ -215,26 +222,15 @@ interface ValueEnricher {
     /** The thread's own name, without the state and ids a stack's display name adds. */
     fun threadNameOf(stack: XExecutionStack): String? = null
 
-    /** Monitors this thread owns, is blocked on or waits on. Optional — most debuggers won't have this concept. */
+    /** Monitors a blocked thread owns and is blocked on — for deadlocks. Optional: most debuggers have no such concept. */
     fun locksOf(process: XDebugProcess, stack: XExecutionStack): ThreadLocks = ThreadLocks.NONE
 
     /**
      * The thread is blocked acquiring a lock — the only kind of thread a deadlock is made of. Asked
-     * of every thread on every pause, so it must be cheap: only these have their [locksOf] read up
-     * front, to find deadlocks; any other thread's are read when it's shown.
+     * of every thread on every pause, so it must be cheap: only these have their [locksOf] read, to
+     * find deadlocks.
      */
     fun isBlockedOnLock(stack: XExecutionStack): Boolean = false
-
-    /**
-     * Objects anywhere in the heap holding a live reference to [frame]'s `this` — the reverse of
-     * expanding its own fields. [onDone] gets null when that can't be answered (no `this` in the
-     * frame, or the debugger has no such concept — the default), and may be called on any thread.
-     *
-     * Cost: on the JVM this is a full walk of the reachable heap (JVMTI FollowReferences). [max]
-     * only cuts the walk short once that many referrers are found; a typical object has fewer,
-     * so in practice every call walks the whole heap. Callers must limit how often it runs.
-     */
-    fun referrersOf(process: XDebugProcess, frame: XStackFrame, max: Int, onDone: (List<FormattedEntry>?) -> Unit) = onDone(null)
 
     companion object {
         val EP_NAME: ExtensionPointName<ValueEnricher> =

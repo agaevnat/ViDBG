@@ -69,7 +69,7 @@ private fun resolveScenes(
         if (top != null) {
             // Capped: a runaway recursion is thousands of frames, on every pause, in one combo box.
             val frames = enricher.frameTitlesOf(stack, MAX_FRAMES).ifEmpty { listOf(top.title) }
-            // Every other thread's locks cost a round trip each: read only once it's shown.
+            // Only a blocked thread can be in a deadlock: any other's locks aren't worth their round trip.
             val locks = if (enricher.isBlockedOnLock(stack)) enricher.locksOf(process, stack) else null
             join.put(index, Scene(stack.displayName, stack === active, stack, top, frames, locks = locks))
         } else {

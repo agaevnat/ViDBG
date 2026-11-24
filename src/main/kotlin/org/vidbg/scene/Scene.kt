@@ -20,7 +20,7 @@ data class Scene(
     val frames: List<String>,
     /**
      * Read up front only for a thread blocked on a lock ([ValueEnricher.isBlockedOnLock]) — all a
-     * deadlock is made of; null for any other, whose locks are read when it's shown.
+     * deadlock is made of; null for any other.
      */
     val locks: ThreadLocks? = null,
     /**

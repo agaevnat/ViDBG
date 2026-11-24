@@ -1,0 +1,6 @@
+<!-- Loaded only when the JavaScript debugger is present (see the optional dependency in plugin.xml). -->
+<idea-plugin>
+    <extensions defaultExtensionNs="org.vidbg">
+        <valueEnricher implementation="org.vidbg.enrich.js.JsValueEnricher"/>
+    </extensions>
+</idea-plugin>

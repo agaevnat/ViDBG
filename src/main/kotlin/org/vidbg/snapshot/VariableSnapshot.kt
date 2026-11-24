@@ -4,7 +4,7 @@ import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueKind
 
-/** One displayed row. */
+/** One value read: a variable, a field or an element. */
 data class VariableSnapshot(
     val name: String,
     val type: String?,
@@ -12,12 +12,8 @@ data class VariableSnapshot(
     /** Null for the container's own locals; the group name (e.g. "Static") when pulled from an XValueGroup. */
     val scope: String?,
     val identity: ObjectIdentity?,
-    /** Nesting level in the object graph: 0 for a root (local/global), n for a field n hops away. */
-    val depth: Int = 0,
-    /** How this row differs from the previous read of its object or scope; null when unchanged or unknown. */
+    /** How it differs from the previous read of its object or scope; null when unchanged or unknown. */
     val change: Change? = null,
-    /** The object was already shown above — this row only points at it instead of repeating it. */
-    val backReference: Boolean = false,
     val kind: ValueKind = ValueKind.OTHER,
     /** Where the value itself lives (native: `&x`), for display; roots only, null where unknown or no such concept. */
     val address: String? = null,

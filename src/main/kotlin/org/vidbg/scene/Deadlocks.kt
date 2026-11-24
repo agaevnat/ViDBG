@@ -16,9 +16,9 @@ import org.vidbg.enrich.ObjectIdentity
 internal fun findDeadlocks(scenes: List<Scene>): Map<Int, List<Int>> {
     val holder = HashMap<ObjectIdentity, Int>()
     scenes.forEachIndexed { index, scene ->
-        for (lock in scene.locks?.owned.orEmpty()) lock.identity?.let { holder[it] = index }
+        for (lock in scene.locks?.owned.orEmpty()) holder[lock] = index
     }
-    val next = IntArray(scenes.size) { index -> scenes[index].locks?.blockedOn?.identity?.let(holder::get) ?: -1 }
+    val next = IntArray(scenes.size) { index -> scenes[index].locks?.blockedOn?.let(holder::get) ?: -1 }
 
     val cycles = HashMap<Int, List<Int>>()
     // Which walk first reached each node (0: none yet). Reaching a node of the current walk

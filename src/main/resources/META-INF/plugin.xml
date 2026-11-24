@@ -1,8 +1,24 @@
 <idea-plugin>
     <id>org.vidbg</id>
     <name>ViDBG</name>
-    <vendor>ViDBG</vendor>
-    <description>Interactive visual overview of the debugger's program state.</description>
+    <vendor url="https://github.com/agaevnat/ViDBG">ViDBG</vendor>
+    <description><![CDATA[
+<p>See your program's state as a picture while you debug: variables as cards, references as arrows.</p>
+<p>Open the <b>ViDBG</b> tool window during a debug session. Every variable of the current frame waits in the pool
+on the left; drag the ones you care about onto the canvas — they stay there as you step, and the objects they
+lead to appear next to them. Expand a card to see its fields; shared objects are drawn once, with every arrow
+pointing at them.</p>
+<ul>
+  <li>Changes since the last step are marked; globals and statics are tinted.</li>
+  <li>Threads and frames to pick from; deadlocks are flagged.</li>
+  <li>Watches show up as cards too.</li>
+  <li>Search for any card or field by name (regex).</li>
+  <li>Only what's on the canvas is read past its own value: big programs stay fast.</li>
+</ul>
+<p>Works with the debuggers of IntelliJ IDEA (Java/Kotlin), CLion and RustRover (C, C++, Rust — GDB and LLDB),
+GoLand, PyCharm, PhpStorm, RubyMine, Rider (.NET) and WebStorm (JavaScript/TypeScript).</p>
+<p><i>Alpha:</i> please report problems with the GitHub button in the tool window's title.</p>
+]]></description>
 
     <depends>com.intellij.modules.platform</depends>
     <!-- Only where there is Java (IDEA, Android Studio): the JVM debugger's extras. Everywhere
@@ -15,6 +31,8 @@
     <depends optional="true" config-file="vidbg-python.xml">PythonCore</depends>
     <depends optional="true" config-file="vidbg-python-dap.xml">intellij.python.dap.plugin</depends>
     <depends optional="true" config-file="vidbg-dotnet.xml">com.intellij.modules.rider</depends>
+    <depends optional="true" config-file="vidbg-ruby.xml">org.jetbrains.plugins.ruby</depends>
+    <depends optional="true" config-file="vidbg-js.xml">JavaScriptDebugger</depends>
 
     <extensionPoints>
         <extensionPoint qualifiedName="org.vidbg.valueEnricher" interface="org.vidbg.enrich.ValueEnricher"/>
@@ -22,6 +40,7 @@
 
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="ViDBG" anchor="bottom" factoryClass="org.vidbg.ViDbgToolWindowFactory"/>
+        <errorHandler implementation="org.vidbg.ViDbgErrorReportSubmitter"/>
     </extensions>
 
     <projectListeners>

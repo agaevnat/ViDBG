@@ -18,8 +18,15 @@ val pycharmPath = "D:/JetBrains/PyCharm"
 /** The installed Rider: runRider's IDE and the source of the .NET debugger's API. */
 val riderPath = "D:/JetBrains/Rider"
 
+/** The installed RubyMine: runRubyMine's IDE and the source of the Ruby debugger's API. */
+val rubyminePath = "D:/JetBrains/RubyMine"
+
+/** The installed WebStorm: runWebStorm's IDE and the source of the JavaScript debugger's API. */
+val webstormPath = "D:/JetBrains/WebStorm"
+
 group = "org.vidbg"
-version = "1.0-SNAPSHOT"
+// The one place the version is set: the plugin's descriptor, the panel's label and bug reports all read it from here.
+version = "1.0.0-alpha"
 
 repositories {
     mavenCentral()
@@ -62,6 +69,20 @@ dependencies {
         "$riderPath/lib/intellij.rd.ide.model.generated.jar",
         "$riderPath/lib/intellij.rd.client.jar",
     ))
+    // The Ruby debugger's API (RubyMine), for the Ruby adapter only — likewise (see vidbg-ruby.xml).
+    compileOnly(files(
+        "$rubyminePath/plugins/ruby/lib/modules/intellij.ruby.backend.jar",
+        "$rubyminePath/plugins/ruby/lib/modules/intellij.ruby.debugIntermediate.jar",
+    ))
+    // The JavaScript debugger's API (WebStorm), for the JS adapter only — likewise (see vidbg-js.xml).
+    compileOnly(files(
+        "$webstormPath/plugins/javascript-debugger/lib/modules/intellij.javascript.debugger.backend.jar",
+        "$webstormPath/plugins/javascript-debugger/lib/modules/intellij.javascript.debugger.ui.jar",
+        "$webstormPath/plugins/javascript-debugger/lib/modules/intellij.javascript.wip.backend.jar",
+        "$webstormPath/plugins/javascript-debugger/lib/modules/intellij.javascript.wip.protocol.jar",
+        "$webstormPath/lib/intellij.platform.scriptDebugger.backend.jar",
+        "$webstormPath/lib/intellij.platform.scriptDebugger.protocolReaderRuntime.jar",
+    ))
 }
 
 intellijPlatform {
@@ -71,6 +92,33 @@ intellijPlatform {
         ideaVersion {
             sinceBuild = "262"
         }
+        changeNotes = """
+            <p><b>1.0.0-alpha</b> — first public release.</p>
+            <ul>
+              <li>Variables pool and canvas: drag variables in and out; placement kept per function.</li>
+              <li>Adapters for the JVM, native (GDB/LLDB), Go, Python, PHP, Ruby, .NET and JavaScript debuggers.</li>
+              <li>Report problems straight to GitHub from the tool window.</li>
+            </ul>
+        """.trimIndent()
+    }
+    // `verifyPlugin`: checked against the IDEs installed here — nothing downloaded — for API it
+    // uses that an IDE lacks, internal or deprecated API, and anything the Marketplace would flag.
+    pluginVerification {
+        ides {
+            for (path in listOf(clionPath, golandPath, phpstormPath, pycharmPath, riderPath, rubyminePath, webstormPath, "D:/JetBrains/RustRover")) {
+                local(file(path))
+            }
+        }
+    }
+    // `publishPlugin` (every release after the first, which is uploaded by hand): the Marketplace
+    // token, and the signing key if there is one — from the environment, never written here.
+    publishing {
+        token = providers.environmentVariable("PUBLISH_TOKEN")
+    }
+    signing {
+        certificateChain = providers.environmentVariable("CERTIFICATE_CHAIN")
+        privateKey = providers.environmentVariable("PRIVATE_KEY")
+        password = providers.environmentVariable("PRIVATE_KEY_PASSWORD")
     }
 }
 
@@ -95,14 +143,14 @@ intellijPlatformTesting {
             localPath = file(riderPath)
         }
         register("runRubyMine") {
-            localPath = file("D:/JetBrains/RubyMine")
+            localPath = file(rubyminePath)
         }
         // The native debugger, as in CLion: the CIDR adapter applies.
         register("runRustRover") {
             localPath = file("D:/JetBrains/RustRover")
         }
         register("runWebStorm") {
-            localPath = file("D:/JetBrains/WebStorm")
+            localPath = file(webstormPath)
         }
     }
 }

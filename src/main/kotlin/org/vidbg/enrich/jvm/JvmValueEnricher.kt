@@ -205,46 +205,11 @@ class JvmValueEnricher : ValueEnricher {
         val vm = thread.virtualMachine()
         val owned = if (vm.canGetOwnedMonitorInfo()) thread.ownedMonitors() else emptyList()
         // For a thread the debugger suspended, status() is what it was doing before — cached by
-        // JDI for the suspension and already read by the IDE for its thread list, so free. It
-        // also separates the two cases the contended-monitor call mixes: a monitor being entered
-        // (synchronized) and one waited on inside Object.wait(). A running or sleeping thread has
-        // neither, so that round trip is skipped for it.
-        val status = thread.status()
-        val blocked = status == ThreadReference.THREAD_STATUS_MONITOR
-        val contended = if ((blocked || status == ThreadReference.THREAD_STATUS_WAIT) && vm.canGetCurrentContendedMonitor()) {
-            thread.currentContendedMonitor()
-        } else {
-            null
-        }
-        ThreadLocks(
-            owned = owned.mapIndexed { index, monitor -> objectEntry(if (owned.size == 1) "owns" else "owns[$index]", monitor) },
-            blockedOn = contended?.takeIf { blocked }?.let { objectEntry("blockedOn", it) },
-            waitingOn = contended?.takeUnless { blocked }?.let { objectEntry("waitingOn", it) },
-        )
-    }
-
-    // No value text: JDI's toString ("instance of X(id=N)") only repeats the type and the identity.
-    private fun objectEntry(name: String, ref: ObjectReference) =
-        FormattedEntry(name, ref.referenceType().name(), "", identityOf(ref))
-
-    override fun referrersOf(process: XDebugProcess, frame: XStackFrame, max: Int, onDone: (List<FormattedEntry>?) -> Unit) {
-        val debugProcess = (process as? JavaDebugProcess)?.debuggerSession?.process
-        // The frame's own proxy — no second frame(0) round trip, and any frame of the stack works.
-        val proxy = (frame as? JavaStackFrame)?.stackFrameProxy
-        if (debugProcess == null || proxy == null) {
-            onDone(null)
-            return
-        }
-        // Frame proxies only work on the debugger's own thread. LOW: whatever the IDE already
-        // queued (its own views, stepping) goes first — once started, the walk blocks them all.
-        // If the VM resumes first the command is dropped, and onDone is simply never called.
-        debugProcess.managerThread.schedule(PrioritizedTask.Priority.LOW) {
-            onDone(jdiOr(null) {
-                val self = proxy.thisObject() ?: return@jdiOr null
-                if (!self.virtualMachine().canGetInstanceInfo()) return@jdiOr null
-                self.referringObjects(max.toLong()).mapIndexed { index, referrer -> objectEntry("referrerOfThis[$index]", referrer) }
-            })
-        }
+        // JDI for the suspension, so free. Only one entering a monitor (synchronized) is blocked on
+        // it; the contended-monitor call would also name one waited on in Object.wait(), which
+        // blocks no one — that round trip is skipped for it.
+        val blocked = thread.status() == ThreadReference.THREAD_STATUS_MONITOR && vm.canGetCurrentContendedMonitor()
+        ThreadLocks(owned.map(::identityOf), if (blocked) thread.currentContendedMonitor()?.let(::identityOf) else null)
     }
 
     // The mirror itself is the anchor: held by the identity, JDI never disposes its id.

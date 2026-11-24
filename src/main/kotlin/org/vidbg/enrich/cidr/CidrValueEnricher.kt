@@ -84,12 +84,17 @@ class CidrValueEnricher : ValueEnricher {
             val data = physical.preparedData() ?: return@forEachIndexed
             val type = physical.getVar().type
             if (data.isPointer) {
-                if (!data.isNullPointer && pointerKind(type) == ValueKind.OBJECT) {
+                if (!data.isNullPointer) {
                     val target = addressOf(data)
-                    objectAt[i] = target
-                    objectType[i] = pointeeType(type)
+                    val pointee = pointeeType(type)
+                    // A C string's memory too, never read ([isOpaque]) nor named: the canvas links it
+                    // to what's drawn there (`char* p = buf` — buf's card), else it stays just text.
+                    if (pointerKind(type) == ValueKind.OBJECT) {
+                        objectAt[i] = target
+                        objectType[i] = pointee
+                    }
                     // Unnamed for now, so the arrow stays even if naming it fails.
-                    identities[i] = target?.let { identity(it, objectType[i]!!) }
+                    identities[i] = target?.let { identity(it, pointee) }
                 }
             } else {
                 isObject[i] = data.mayHaveChildren()
@@ -379,8 +384,11 @@ class CidrValueEnricher : ValueEnricher {
         }
     }
 
-    /** A string's children are its buffer and length: implementation, not structure. */
-    override fun isOpaque(value: XValue): Boolean = value is CidrPhysicalValue && isString(value.getVar().type)
+    /** A string's children are its buffer and length: implementation, not structure. A C string's, its first character. */
+    override fun isOpaque(value: XValue): Boolean {
+        val type = (value as? CidrPhysicalValue)?.getVar()?.type ?: return false
+        return isString(type) || type.trimEnd().endsWith('*') && pointerKind(type) == ValueKind.TEXT
+    }
 
     /** A frame of a thread, by what the debugger tells of it: its depth and function. */
     private data class FrameKey(val threadId: Long, val index: Int, val function: String?)
