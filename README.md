@@ -18,10 +18,6 @@
 </p>
 -->
 
-<p align="center">
-  <img src="docs/images/overview.png" alt="ViDBG: variables and the objects they reach, as cards and arrows" width="900">
-</p>
-
 > **Alpha.** ViDBG works, but it's young: if something looks wrong, please
 > [report it](#reporting-problems) — it takes one click.
 
@@ -41,7 +37,7 @@ All variables of the current frame wait in the pool on the left. Drag the ones y
 or double-click them — and they stay there as you step, in that function, until you drag them back. Only
 what's on the canvas is read past its own value: even a huge program stays fast.
 
-<p align="center"><img src="docs/images/pool.gif" alt="Dragging variables between the pool and the canvas" width="800"></p>
+<p align="center"><img src="docs/images/pool.png" alt="Dragging variables between the pool and the canvas" width="800"></p>
 
 ### Expand objects, follow pointers
 
@@ -65,16 +61,9 @@ Global variables are tinted red, static fields yellow — and so is every object
 
 ### Threads, frames and deadlocks
 
-Pick any suspended thread and any frame of its stack; the IDE's editor follows. Threads stuck in a deadlock are
-flagged, with the cycle that holds them.
+Pick any suspended thread and any frame of its stack; the IDE's editor follows.
 
 <p align="center"><img src="docs/images/threads.png" alt="Threads, frames and deadlocks" width="800"></p>
-
-### Watches
-
-The IDE's watch expressions show up as cards too, updated as you add or change them.
-
-<p align="center"><img src="docs/images/watches.png" alt="Watches as cards" width="800"></p>
 
 ### Search
 
