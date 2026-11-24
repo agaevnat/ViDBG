@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <defs>
+    <linearGradient id="variable" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3574F0"/>
+      <stop offset="1" stop-color="#1FA7C1"/>
+    </linearGradient>
+    <linearGradient id="object" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8D6FD6"/>
+      <stop offset="1" stop-color="#C164C9"/>
+    </linearGradient>
+    <linearGradient id="arrow" gradientUnits="userSpaceOnUse" x1="19" y1="10" x2="29" y2="24">
+      <stop offset="0" stop-color="#1FA7C1"/>
+      <stop offset="1" stop-color="#8D6FD6"/>
+    </linearGradient>
+  </defs>
+  <!-- A variable's card -->
+  <rect x="2.5" y="4.5" width="17" height="12" rx="3" fill="#3574F0" fill-opacity="0.12" stroke="url(#variable)" stroke-width="2"/>
+  <rect x="6" y="8" width="6" height="1.6" rx="0.8" fill="#3574F0" fill-opacity="0.55"/>
+  <rect x="6" y="11.4" width="9" height="2" rx="1" fill="#1FA7C1"/>
+  <!-- Its pointer, to the object's card -->
+  <path d="M19.5 10.5 C26.5 10.5 29 13.5 29 20.5" fill="none" stroke="url(#arrow)" stroke-width="2" stroke-linecap="round"/>
+  <path d="M25.6 19.8 L29 24 L32.4 19.8 Z" fill="#8D6FD6"/>
+  <circle cx="19.5" cy="10.5" r="2" fill="#1FA7C1"/>
+  <!-- The object's card -->
+  <rect x="20.5" y="24.5" width="17" height="12" rx="3" fill="#8D6FD6" fill-opacity="0.12" stroke="url(#object)" stroke-width="2"/>
+  <rect x="24" y="28" width="6" height="1.6" rx="0.8" fill="#8D6FD6" fill-opacity="0.55"/>
+  <rect x="24" y="31.4" width="9" height="2" rx="1" fill="#C164C9"/>
+</svg>
