@@ -154,7 +154,7 @@ Requirements: JDK 25 and the JetBrains IDEs whose debuggers the adapters compile
 
 ## License
 
-[MIT](LICENSE) © 2026 Natik
+[MIT](LICENSE) © 2026 Natik Agaev
 
 JetBrains product names and logos are trademarks of JetBrains s.r.o., shown here only to say which IDEs ViDBG
 works in.
