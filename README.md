@@ -86,7 +86,7 @@ Find any variable, object or field by name — a regular expression — on the c
   <a href="https://www.jetbrains.com/webstorm/" title="WebStorm — JavaScript, TypeScript"><img src="https://resources.jetbrains.com/storage/products/company/brand/logos/WebStorm_icon.svg" alt="WebStorm" width="64"></a>
 </p>
 
-Version 2026.2 or newer. Each IDE's own debugger does the work; ViDBG knows how each one tells two references
+Version 2025.3 or newer. Each IDE's own debugger does the work; ViDBG knows how each one tells two references
 to the same object apart:
 
 | Languages | Debugger | An object is known by |

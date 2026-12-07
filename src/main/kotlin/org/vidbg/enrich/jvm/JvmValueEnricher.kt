@@ -12,7 +12,6 @@ import com.intellij.debugger.settings.ViewsGeneralSettings
 import com.intellij.debugger.ui.impl.watch.FieldDescriptorImpl
 import com.intellij.debugger.jdi.ThreadReferenceProxyImpl
 import com.intellij.debugger.ui.impl.watch.WatchItemDescriptor
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiField
@@ -42,6 +41,7 @@ import com.sun.jdi.ObjectReference
 import com.sun.jdi.PrimitiveType
 import com.sun.jdi.ThreadReference
 import com.sun.jdi.VMDisconnectedException
+import org.vidbg.inReadAction
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ObjectIdentity
@@ -230,9 +230,9 @@ class JvmValueEnricher : ValueEnricher {
         // Each declaration with the JVM name of a class to check is loaded first — null for the
         // frame's own class: running in it, it's loaded by definition.
         // PSI access needs a read action; this runs on the debugger's own thread, not the EDT.
-        val candidates = ReadAction.computeBlocking<List<Pair<GlobalDeclaration, String?>>, RuntimeException> {
+        val candidates = inReadAction<List<Pair<GlobalDeclaration, String?>>> {
             val psiFile = PsiManager.getInstance(project).findFile(position.file) as? PsiJavaFile
-                ?: return@computeBlocking emptyList()
+                ?: return@inReadAction emptyList()
             // Java's implicit-class syntax (JEP 445/477) has no name the evaluator can resolve
             // as a type — "Main.counter" fails with "cannot find local variable 'Main'" — so a
             // field belonging to the frame's own (possibly-implicit) class is evaluated

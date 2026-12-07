@@ -1,6 +1,5 @@
 package org.vidbg.enrich.python
 
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.platform.dap.DapStructuredVariable
 import com.intellij.platform.dap.xdebugger.AbstractDapXValue
@@ -10,6 +9,7 @@ import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XNamedValue
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
+import org.vidbg.inReadAction
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
@@ -102,7 +102,7 @@ class PythonDapValueEnricher : ValueEnricher {
             }
         }
         // The evaluator may parse the expression into PSI first, which takes a read action.
-        ReadAction.computeBlocking<Unit, RuntimeException> { evaluator.evaluate(expression, callback, frame.sourcePosition) }
+        inReadAction<Unit> { evaluator.evaluate(expression, callback, frame.sourcePosition) }
     }
 
     private companion object {

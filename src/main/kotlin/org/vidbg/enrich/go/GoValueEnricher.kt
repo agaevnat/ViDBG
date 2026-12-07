@@ -5,13 +5,13 @@ import com.goide.dlv.DlvStackFrame
 import com.goide.dlv.DlvXValue
 import com.goide.dlv.protocol.DlvApi
 import com.goide.psi.GoFile
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiManager
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.frame.XExecutionStack
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
+import org.vidbg.inReadAction
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
@@ -63,8 +63,8 @@ class GoValueEnricher : ValueEnricher {
      */
     override fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> {
         val file = frame.sourcePosition?.file ?: return emptyList()
-        return ReadAction.computeBlocking<List<GlobalDeclaration>, RuntimeException> {
-            val goFile = PsiManager.getInstance(project).findFile(file) as? GoFile ?: return@computeBlocking emptyList()
+        return inReadAction<List<GlobalDeclaration>> {
+            val goFile = PsiManager.getInstance(project).findFile(file) as? GoFile ?: return@inReadAction emptyList()
             goFile.vars.mapNotNull { variable ->
                 val name = variable.name?.takeUnless { it == "_" } ?: return@mapNotNull null
                 // The key only tells declarations apart for the session: the file and the name do.

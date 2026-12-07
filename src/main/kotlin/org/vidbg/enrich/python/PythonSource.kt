@@ -1,7 +1,6 @@
 package org.vidbg.enrich.python
 
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectLocator
 import com.intellij.psi.PsiManager
@@ -10,6 +9,7 @@ import com.intellij.xdebugger.frame.XStackFrame
 import com.jetbrains.python.psi.PyFile
 import com.jetbrains.python.psi.PyFunction
 import com.jetbrains.python.psi.PyGlobalStatement
+import org.vidbg.inReadAction
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.Storage
 
@@ -42,8 +42,8 @@ internal class PythonPsiSource : PythonSource {
     override fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> {
         val position = frame.sourcePosition ?: return emptyList()
         val file = position.file
-        return ReadAction.computeBlocking<List<GlobalDeclaration>, RuntimeException> {
-            val module = PsiManager.getInstance(project).findFile(file) as? PyFile ?: return@computeBlocking emptyList()
+        return inReadAction<List<GlobalDeclaration>> {
+            val module = PsiManager.getInstance(project).findFile(file) as? PyFile ?: return@inReadAction emptyList()
             val prefix = file.path
             // At the module's own level its variables are the frame's: listed there already.
             val inFunction = PsiTreeUtil.getParentOfType(module.findElementAt(position.offset), PyFunction::class.java) != null
@@ -71,10 +71,10 @@ internal class PythonPsiSource : PythonSource {
     override fun rootStorage(frame: XStackFrame): (String) -> Storage {
         val position = frame.sourcePosition ?: return { Storage.LOCAL }
         val project = ProjectLocator.getInstance().guessProjectForFile(position.file) ?: return { Storage.LOCAL }
-        val (module, bound) = ReadAction.computeBlocking<Pair<Boolean, Set<String>>, RuntimeException> {
+        val (module, bound) = inReadAction<Pair<Boolean, Set<String>>> {
             val element = PsiManager.getInstance(project).findFile(position.file)?.findElementAt(position.offset)
-                ?: return@computeBlocking false to emptySet()
-            val function = PsiTreeUtil.getParentOfType(element, PyFunction::class.java) ?: return@computeBlocking true to emptySet()
+                ?: return@inReadAction false to emptySet()
+            val function = PsiTreeUtil.getParentOfType(element, PyFunction::class.java) ?: return@inReadAction true to emptySet()
             false to PsiTreeUtil.findChildrenOfType(function, PyGlobalStatement::class.java)
                 .filter { PsiTreeUtil.getParentOfType(it, PyFunction::class.java) == function }
                 .flatMapTo(HashSet()) { statement -> statement.globals.mapNotNull { it.name } }

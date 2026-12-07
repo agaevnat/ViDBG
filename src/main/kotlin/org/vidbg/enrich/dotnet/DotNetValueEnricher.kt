@@ -1,6 +1,5 @@
 package org.vidbg.enrich.dotnet
 
-import com.intellij.openapi.application.ReadAction
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XExecutionStack
@@ -18,6 +17,7 @@ import com.jetbrains.rider.debugger.IDotNetValue
 import com.jetbrains.rider.model.debuggerWorker.ObjectPropertiesProxy
 import com.jetbrains.rider.model.debuggerWorker.TypeTag
 import com.jetbrains.rider.model.debuggerWorker.ValueFlags
+import org.vidbg.inReadAction
 import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
@@ -114,7 +114,7 @@ class DotNetValueEnricher : ValueEnricher {
             override fun errorOccurred(errorMessage: String) = onDone(false)
         }
         // The evaluator may parse the expression into PSI first, which takes a read action.
-        ReadAction.computeBlocking<Unit, RuntimeException> { evaluator.evaluate(expression, callback, frame.sourcePosition) }
+        inReadAction<Unit> { evaluator.evaluate(expression, callback, frame.sourcePosition) }
     }
 
     /** A static's possible place: [owner], a type for sure if it's the frame's own class ([ownerIsType]). */

@@ -1,9 +1,15 @@
 import org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     kotlin("jvm") version "2.4.20"
     id("org.jetbrains.intellij.platform") version "2.19.0"
 }
+
+/** The installed IntelliJ IDEA: the platform compiled against. Local, like the IDEs below, so their
+ *  debugger jars and the platform they extend are always one version — an update moves them together. */
+val ideaPath = "D:/JetBrains/IntelliJ IDEA"
 
 /** The installed CLion: runCLion's IDE and the source of the native debugger's API. */
 val clionPath = "D:/JetBrains/CLion"
@@ -28,7 +34,7 @@ val webstormPath = "D:/JetBrains/WebStorm"
 
 group = "org.vidbg"
 // The one place the version is set: the plugin's descriptor, the panel's label and bug reports all read it from here.
-version = "1.0.0-alpha"
+version = "1.0.1-alpha"
 
 repositories {
     mavenCentral()
@@ -40,7 +46,7 @@ repositories {
 dependencies {
     testImplementation(kotlin("test"))
     intellijPlatform {
-        intellijIdea("2026.2.3")
+        local(ideaPath)
         bundledPlugin("com.intellij.java")
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
     }
@@ -52,9 +58,13 @@ dependencies {
         "$clionPath/plugins/nativeDebug-plugin/lib/modules/intellij.cidr.runner.jar",
     ))
     // Delve's API (GoLand), for the Go adapter only — likewise never bundled (see vidbg-go.xml).
-    compileOnly(files("$golandPath/plugins/go-plugin/lib/intellij.go.impl.jar"))
+    compileOnly(files("$golandPath/plugins/go-plugin/lib/modules/intellij.go.impl.jar"))
     // The PHP debugger's API (PhpStorm), for the PHP adapter only — likewise (see vidbg-php.xml).
-    compileOnly(files("$phpstormPath/plugins/php-impl/lib/php.jar", "$phpstormPath/plugins/php-impl/lib/php-openapi.jar"))
+    compileOnly(files(
+        "$phpstormPath/plugins/php-impl/lib/php.jar",
+        "$phpstormPath/plugins/php-impl/lib/php-openapi.jar",
+        "$phpstormPath/plugins/php-impl/lib/modules/intellij.php.backend.jar",
+    ))
     // The Python debugger's API (PyCharm), for the Python adapter only — likewise (see vidbg-python.xml).
     compileOnly(files(
         "$pycharmPath/plugins/python-ce/lib/modules/intellij.python.pydev.jar",
@@ -70,6 +80,7 @@ dependencies {
         "$riderPath/lib/intellij.rider.model.generated.jar",
         "$riderPath/lib/intellij.rd.ide.model.generated.jar",
         "$riderPath/lib/intellij.rd.client.jar",
+        "$riderPath/lib/intellij.rd.client.debugger.jar",
     ))
     // The Ruby debugger's API (RubyMine), for the Ruby adapter only — likewise (see vidbg-ruby.xml).
     compileOnly(files(
@@ -92,9 +103,15 @@ intellijPlatform {
         name = "ViDBG"
         version = project.version.toString()
         ideaVersion {
-            sinceBuild = "262"
+            sinceBuild = "253"
         }
         changeNotes = """
+            <p><b>1.0.1-alpha</b></p>
+            <ul>
+              <li>Runs on 2025.3 and newer, including the last Community editions, and on 2026.3.</li>
+              <li>Watch expressions are ViDBG's own: typed in above the pool, kept per project.</li>
+              <li>Public platform API only: the PHP adapter and thread handling rewritten on it.</li>
+            </ul>
             <p><b>1.0.0-alpha</b> — first public release.</p>
             <ul>
               <li>Variables pool and canvas: drag variables in and out; placement kept per function.</li>
@@ -111,7 +128,7 @@ intellijPlatform {
     pluginVerification {
         failureLevel = listOf(VerifyPluginTask.FailureLevel.COMPATIBILITY_PROBLEMS, VerifyPluginTask.FailureLevel.INVALID_PLUGIN)
         ides {
-            for (path in listOf("D:/JetBrains/IntelliJ IDEA", clionPath, golandPath, phpstormPath, pycharmPath, riderPath, rubyminePath, webstormPath, "D:/JetBrains/RustRover")) {
+            for (path in listOf(ideaPath, clionPath, golandPath, phpstormPath, pycharmPath, riderPath, rubyminePath, webstormPath, "D:/JetBrains/RustRover")) {
                 local(file(path))
             }
         }
@@ -129,8 +146,7 @@ intellijPlatform {
 }
 
 // Sandboxes of other JetBrains IDEs, to check the plugin where there's no Java: the same build,
-// loaded without its optional JVM part. The installed CLion (2026.2.3, build 262 — the same
-// platform the plugin is compiled against), so nothing is downloaded.
+// loaded without its optional JVM part. The installed CLion, so nothing is downloaded.
 intellijPlatformTesting {
     runIde {
         register("runCLion") {
@@ -161,8 +177,16 @@ intellijPlatformTesting {
     }
 }
 
-kotlin {
-    jvmToolchain(25)
+// Built by JDK 25, but to Java 21 bytecode and API: 2025.3 and 2026.1 run on JBR 21 and can't load class version 69.
+kotlin { jvmToolchain(25) }
+
+java { targetCompatibility = JavaVersion.VERSION_21 }
+
+tasks.withType<KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_21)
+        freeCompilerArgs.add("-Xjdk-release=21")
+    }
 }
 
 // The version into the one resource that carries it (see pluginVersion): only that file is expanded.

@@ -1,6 +1,5 @@
 package org.vidbg.enrich.php
 
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiTreeUtil
@@ -14,6 +13,7 @@ import com.intellij.xdebugger.frame.XValue
 import com.jetbrains.php.debug.common.PhpDebugProcess
 import com.jetbrains.php.lang.psi.elements.Function
 import com.jetbrains.php.lang.psi.elements.Global
+import org.vidbg.inReadAction
 import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
@@ -154,10 +154,10 @@ class PhpValueEnricher : ValueEnricher {
      */
     private fun scopeOf(frame: XStackFrame, session: XDebugSession): Pair<Boolean, Set<String>> {
         val position = frame.sourcePosition ?: return false to emptySet()
-        return ReadAction.computeBlocking<Pair<Boolean, Set<String>>, RuntimeException> {
-            val file = PsiManager.getInstance(session.project).findFile(position.file) ?: return@computeBlocking false to emptySet()
+        return inReadAction<Pair<Boolean, Set<String>>> {
+            val file = PsiManager.getInstance(session.project).findFile(position.file) ?: return@inReadAction false to emptySet()
             val function = PsiTreeUtil.getParentOfType(file.findElementAt(position.offset), Function::class.java)
-                ?: return@computeBlocking true to emptySet()
+                ?: return@inReadAction true to emptySet()
             false to PsiTreeUtil.findChildrenOfType(function, Global::class.java)
                 .filter { PsiTreeUtil.getParentOfType(it, Function::class.java) == function }
                 .flatMapTo(HashSet()) { global -> global.variables.map { "\$${it.name}" } }
@@ -189,7 +189,7 @@ class PhpValueEnricher : ValueEnricher {
         }
         // PhpStorm's evaluator parses the expression into PSI first (to check it's safe to run):
         // that needs a read action, and this runs on whatever thread the values were read on.
-        ReadAction.computeBlocking<Unit, RuntimeException> { evaluator.evaluate(expression, callback, frame.sourcePosition) }
+        inReadAction<Unit> { evaluator.evaluate(expression, callback, frame.sourcePosition) }
     }
 
     private class Place(val expression: String, val isArray: Boolean)

@@ -1,6 +1,5 @@
 package org.vidbg.snapshot
 
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.SimpleTextAttributes
@@ -22,6 +21,7 @@ import com.intellij.xdebugger.frame.XValuePlace
 import com.intellij.xdebugger.frame.presentation.XValuePresentation
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.xdebugger.impl.ui.XDebuggerUIConstants
+import org.vidbg.inReadAction
 import org.vidbg.enrich.FormattedEntry
 import org.vidbg.enrich.GlobalDeclaration
 import org.vidbg.enrich.ObjectIdentity
@@ -141,7 +141,7 @@ private fun XStackFrame.evaluateEach(expressions: List<XExpression>, onDone: (Li
     val evaluator = evaluator ?: return false
     val position = sourcePosition ?: return false
     val join = Join(expressions.size, onDone)
-    ReadAction.computeBlocking<Unit, RuntimeException> {
+    inReadAction<Unit> {
         expressions.forEachIndexed { index, expression ->
             evaluator.evaluate(expression, object : XDebuggerEvaluator.XEvaluationCallback {
                 override fun evaluated(value: XValue) = join.put(index, Evaluated(value, null))
