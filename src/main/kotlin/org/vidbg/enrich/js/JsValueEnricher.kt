@@ -3,6 +3,7 @@ package org.vidbg.enrich.js
 import com.intellij.javascript.debugger.JavaScriptDebugProcess
 import com.intellij.openapi.util.Key
 import com.intellij.xdebugger.XDebugProcess
+import com.intellij.xdebugger.XDebuggerBundle
 import com.intellij.xdebugger.frame.XStackFrame
 import com.intellij.xdebugger.frame.XValue
 import com.intellij.xdebugger.frame.XValueGroup
@@ -17,6 +18,7 @@ import org.jetbrains.wip.protocol.runtime.CallFunctionOn
 import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.snapshot.VariableSnapshot
 import org.vidbg.enrich.ValueKind
 
 /**
@@ -38,7 +40,7 @@ class JsValueEnricher : ValueEnricher {
     override fun identityOf(value: XValue): ObjectIdentity? = null
 
     /** A batch's objects numbered in one call — one trip for all. */
-    override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
+    override fun locate(values: List<XValue>, shown: List<VariableSnapshot>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
         val objects = ArrayList<Int>()
         val handles = ArrayList<String>()
         var vm: WipVm? = null
@@ -102,7 +104,12 @@ class JsValueEnricher : ValueEnricher {
         else -> ValueKind.OTHER
     }
 
-    override fun isCollapsedScope(group: XValueGroup): Boolean = (group as? ScopeVariablesGroup)?.scope?.isGlobal == true
+    /**
+     * The Global scope, and a library's: told by the name the debugger gives the scope group — from
+     * the platform's own bundle, so in any language the IDE speaks. The scope object behind the group
+     * is the platform's internal business.
+     */
+    override fun isCollapsedScope(group: XValueGroup): Boolean = group is ScopeVariablesGroup && group.name in RUNTIME_SCOPES
 
     /**
      * An object's prototype — every object has one, and its chain ends in the runtime's own
@@ -111,6 +118,9 @@ class JsValueEnricher : ValueEnricher {
     override fun isDeferred(value: XValue): Boolean = (value as? VariableView)?.variableName in PROTOTYPE
 
     private companion object {
+        /** The Global and library scopes' group names, as the debugger names them. */
+        val RUNTIME_SCOPES: Set<String> by lazy { setOf(XDebuggerBundle.message("scope.global"), XDebuggerBundle.message("scope.library")) }
+
         /** How V8's inspector names the slot (`[[Prototype]]`), and the accessor older runtimes list. */
         val PROTOTYPE = setOf("[[Prototype]]", "__proto__")
 

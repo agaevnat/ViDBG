@@ -1,5 +1,6 @@
 package org.vidbg.canvas
 
+import com.intellij.openapi.ui.JBPopupMenu
 import com.intellij.util.ui.GraphicsUtil
 import com.intellij.xml.util.XmlStringUtil
 import org.vidbg.graph.PoolEntry
@@ -13,6 +14,7 @@ import java.awt.Rectangle
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.JComponent
+import javax.swing.JMenuItem
 import javax.swing.JViewport
 import javax.swing.Scrollable
 import javax.swing.SwingConstants
@@ -60,6 +62,9 @@ class CardPool(private val canvas: GraphCanvas) : JComponent(), Scrollable {
     /** The card picked here — clicked, or found by the search: ringed, as on the canvas. One at a time, there or here. */
     private var selected: RootKey? = null
 
+    /** A watch's card asked to go: its expression is to be removed from the watches. */
+    var onRemoveWatch: ((String) -> Unit)? = null
+
     init {
         isOpaque = true
         toolTipText = "" // registers with the tooltip manager; the text comes per point from getToolTipText(event)
@@ -71,8 +76,14 @@ class CardPool(private val canvas: GraphCanvas) : JComponent(), Scrollable {
                 if (index == null) return
                 // Picked here: nothing is on the canvas.
                 canvas.clearSelection()
+                val item = items[index]
+                // A watch's card: its own menu, to remove it. Nothing to carry.
+                if (SwingUtilities.isRightMouseButton(e)) {
+                    if (item.watch) watchMenu(item.key.name).show(this@CardPool, e.x, e.y)
+                    return
+                }
                 val box = boxes[index]
-                press = Press(items[index], e.locationOnScreen, Point(e.x - box.rect.x, e.y - box.rect.y))
+                press = Press(item, e.locationOnScreen, Point(e.x - box.rect.x, e.y - box.rect.y))
             }
 
             override fun mouseDragged(e: MouseEvent) {
@@ -236,7 +247,11 @@ class CardPool(private val canvas: GraphCanvas) : JComponent(), Scrollable {
             name = entry.key.name, type = shortType(entry.type), value = value, address = entry.address?.takeIf { it != value }.orEmpty(),
             kind = entry.kind, change = entry.change, reference = false, expandable = false, storage = entry.storage,
         )
-        return Item(entry.key, entry.sectionTitle, face, listOfNotNull(entry.key.name, entry.type, value.ifEmpty { null }).joinToString("  ·  "))
+        return Item(entry.key, entry.sectionTitle, face, listOfNotNull(entry.key.name, entry.type, value.ifEmpty { null }).joinToString("  ·  "), entry.watch)
+    }
+
+    private fun watchMenu(expression: String) = JBPopupMenu().apply {
+        add(JMenuItem("Remove Watch").apply { addActionListener { onRemoveWatch?.invoke(expression) } })
     }
 
     // Cards are fitted to the width: laid out again only when it changes — their heights never do.
@@ -303,7 +318,8 @@ class CardPool(private val canvas: GraphCanvas) : JComponent(), Scrollable {
     }
 
     /** A variable's card here: its face unfitted — fitted to the pool, or to the canvas when carried. */
-    private class Item(val key: RootKey, val sectionTitle: String, val face: Face, val tooltip: String)
+    /** [watch]: a watch expression's card — removable here. */
+    private class Item(val key: RootKey, val sectionTitle: String, val face: Face, val tooltip: String, val watch: Boolean = false)
 
     /**
      * A press on the card of [item] — the variable itself, not its place: the pool may be laid out

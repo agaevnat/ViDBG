@@ -10,7 +10,7 @@ import com.intellij.debugger.impl.PrioritizedTask
 import com.intellij.debugger.settings.NodeRendererSettings
 import com.intellij.debugger.settings.ViewsGeneralSettings
 import com.intellij.debugger.ui.impl.watch.FieldDescriptorImpl
-import com.intellij.debugger.ui.impl.watch.StackFrameDescriptorImpl
+import com.intellij.debugger.jdi.ThreadReferenceProxyImpl
 import com.intellij.debugger.ui.impl.watch.WatchItemDescriptor
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
@@ -72,10 +72,21 @@ class JvmValueEnricher : ValueEnricher {
     override fun isApplicable(process: XDebugProcess): Boolean =
         process is JavaDebugProcess
 
+    /**
+     * The JDI thread behind [stack], by public API: its top frame's — initialized here when the
+     * platform hasn't yet, on the debugger's thread, where every caller of this runs. A thread
+     * with no frame has none to show either.
+     */
+    private fun threadOf(stack: XExecutionStack): ThreadReferenceProxyImpl? {
+        val javaStack = stack as? JavaExecutionStack ?: return null
+        if (javaStack.topFrame == null && DebuggerManagerThreadImpl.isManagerThread()) javaStack.initTopFrame()
+        return (javaStack.topFrame as? JavaStackFrame)?.stackFrameProxy?.threadProxy()
+    }
+
     // The real thread name (cached by the proxy after the first read), not a parse of the
     // platform's display string, whose format is its own business.
     override fun isRelevantThread(stack: XExecutionStack): Boolean = jdiOr(true) {
-        val name = (stack as? JavaExecutionStack)?.threadProxy?.name() ?: return@jdiOr true
+        val name = threadOf(stack)?.name() ?: return@jdiOr true
         name !in JVM_HOUSEKEEPING_THREADS
     }
 
@@ -121,26 +132,23 @@ class JvmValueEnricher : ValueEnricher {
 
     // frame(depth) loads the thread's whole stack into the proxy's cache on first use, so every
     // further frame — and frameTitlesOf — costs no JDWP round trip.
+    // The frame as the platform's own stack makes it (a Kotlin coroutine's physical frame may give
+    // several logical ones: the first is the frame at that depth).
     override fun resolveFrame(process: XDebugProcess, stack: XExecutionStack, depth: Int): XStackFrame? = jdiOr(null) {
-        val javaProcess = process as? JavaDebugProcess ?: return@jdiOr null
-        val threadProxy = (stack as? JavaExecutionStack)?.threadProxy ?: return@jdiOr null
+        val javaStack = stack as? JavaExecutionStack ?: return@jdiOr null
+        val threadProxy = threadOf(stack) ?: return@jdiOr null
         if (depth >= threadProxy.frameCount()) return@jdiOr null
         val frameProxy = threadProxy.frame(depth) ?: return@jdiOr null
-        val descriptor = StackFrameDescriptorImpl(frameProxy)
-        // createStackFrames is only non-null for languages needing multiple logical frames per
-        // physical one (e.g. Kotlin coroutines); for a plain Java frame it's null by design, and
-        // the platform's own JavaExecutionStack falls back exactly like this.
-        javaProcess.debuggerSession.process.positionManager.createStackFrames(descriptor)?.firstOrNull()
-            ?: JavaStackFrame(descriptor, false)
+        javaStack.createStackFrames(frameProxy).firstOrNull()
     }
 
     // Thread by its JDWP id (never reused within a VM), function by its Method mirror — a type
     // member, stable for the whole session unlike object mirrors. A recursive call is the same
     // scene as its caller: its locals are diffed against the caller's, as a step into it shows them.
+    // The frame's own thread: the stack isn't needed for it.
     override fun sceneKeyOf(stack: XExecutionStack, frame: XStackFrame): Any? = jdiOr(null) {
-        val thread = (stack as? JavaExecutionStack)?.threadProxy?.threadReference ?: return@jdiOr null
-        val method = (frame as? JavaStackFrame)?.stackFrameProxy?.location()?.method() ?: return@jdiOr null
-        thread.uniqueID() to method
+        val proxy = (frame as? JavaStackFrame)?.stackFrameProxy ?: return@jdiOr null
+        proxy.threadProxy().threadReference.uniqueID() to proxy.location().method()
     }
 
     // A frame made by resolveFrame has a fresh descriptor whose label was never computed, so its
@@ -151,13 +159,13 @@ class JvmValueEnricher : ValueEnricher {
 
     // Locations come with the stack in the same JDWP reply, so naming frames is only formatting.
     override fun frameTitlesOf(stack: XExecutionStack, max: Int): List<String> = jdiOr(emptyList()) {
-        val frames = (stack as? JavaExecutionStack)?.threadProxy?.frames() ?: return@jdiOr emptyList()
+        val frames = threadOf(stack)?.frames() ?: return@jdiOr emptyList()
         frames.take(max).map { frame -> jdiOr("?") { titleOf(frame.location()) } }
     }
 
     // The proxy's status is JDI's, cached for the suspension — no round trip.
     override fun isBlockedOnLock(stack: XExecutionStack): Boolean =
-        (stack as? JavaExecutionStack)?.threadProxy?.status() == ThreadReference.THREAD_STATUS_MONITOR
+        jdiOr(false) { threadOf(stack)?.status() == ThreadReference.THREAD_STATUS_MONITOR }
 
     /**
      * IDEA's array renderer skips null elements while "Hide null elements in arrays and
@@ -197,11 +205,11 @@ class JvmValueEnricher : ValueEnricher {
         "${location.method().name()}:${location.lineNumber()}, ${location.declaringType().name().substringAfterLast('.')}"
 
     override fun threadNameOf(stack: XExecutionStack): String? = jdiOr(null) {
-        (stack as? JavaExecutionStack)?.threadProxy?.name()
+        threadOf(stack)?.name()
     }
 
     override fun locksOf(process: XDebugProcess, stack: XExecutionStack): ThreadLocks = jdiOr(ThreadLocks.NONE) {
-        val thread = (stack as? JavaExecutionStack)?.threadProxy?.threadReference ?: return@jdiOr ThreadLocks.NONE
+        val thread = threadOf(stack)?.threadReference ?: return@jdiOr ThreadLocks.NONE
         val vm = thread.virtualMachine()
         val owned = if (vm.canGetOwnedMonitorInfo()) thread.ownedMonitors() else emptyList()
         // For a thread the debugger suspended, status() is what it was doing before — cached by

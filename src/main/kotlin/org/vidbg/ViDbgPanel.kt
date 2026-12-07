@@ -7,6 +7,7 @@ import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import org.vidbg.canvas.CardPool
@@ -31,6 +32,17 @@ class ViDbgPanel : JPanel(BorderLayout()) {
     private val pool = CardPool(canvas)
     private val search = CardSearchField(canvas)
 
+    /** Above the pool: a watch expression typed here is added on Enter. */
+    private val watchField = JBTextField().apply {
+        emptyText.text = "Add a watch: an expression, Enter"
+        addActionListener {
+            val expression = text.trim()
+            if (expression.isNotEmpty()) onAddWatch?.invoke(expression)
+            text = ""
+        }
+    }
+    private var onAddWatch: ((String) -> Unit)? = null
+
     private var onSceneSelected: ((Int) -> Unit)? = null
     private var onFrameSelected: ((Int) -> Unit)? = null
     private var applyingSceneUpdate = false
@@ -53,7 +65,10 @@ class ViDbgPanel : JPanel(BorderLayout()) {
 
         // The pool beside the canvas: variables are dragged from one to the other.
         val board = OnePixelSplitter(false, "ViDBG.pool.proportion", 0.2f)
-        board.firstComponent = JBScrollPane(pool)
+        board.firstComponent = JPanel(BorderLayout()).apply {
+            add(watchField, BorderLayout.NORTH)
+            add(JBScrollPane(pool), BorderLayout.CENTER)
+        }
         board.secondComponent = JBScrollPane(canvas)
         // Thread, then the frame of its stack, then the card search: equal thirds, side by side —
         // and in the corner, small, the version: what a screenshot of a problem should show.
@@ -86,6 +101,12 @@ class ViDbgPanel : JPanel(BorderLayout()) {
     fun bindCanvasChanges(callback: () -> Unit) {
         canvas.onExpansionChanged = callback
         canvas.onPlacementChanged = callback
+    }
+
+    /** Watches added in the field above the pool; removed from a watch card's menu in it. */
+    fun bindWatches(add: (String) -> Unit, remove: (String) -> Unit) {
+        onAddWatch = add
+        pool.onRemoveWatch = remove
     }
 
     fun expandedObjects(): Set<ObjectIdentity> = canvas.expandedObjects()

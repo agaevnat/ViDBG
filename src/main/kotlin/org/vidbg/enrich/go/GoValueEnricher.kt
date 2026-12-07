@@ -17,6 +17,7 @@ import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.snapshot.VariableSnapshot
 import org.vidbg.enrich.ValueKind
 import java.math.BigInteger
 
@@ -41,7 +42,7 @@ class GoValueEnricher : ValueEnricher {
     }
 
     /** For roots, also where each lives — a pointer's own place, not its target's — and that memory as an object: what `p := &x` points at. */
-    override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) =
+    override fun locate(values: List<XValue>, shown: List<VariableSnapshot>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) =
         onDone(values.map { value ->
             val own = if (roots) ownVariable(value) else null
             val at = own?.addr.address()

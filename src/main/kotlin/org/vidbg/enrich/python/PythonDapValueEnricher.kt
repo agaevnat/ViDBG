@@ -4,7 +4,7 @@ import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.platform.dap.DapStructuredVariable
 import com.intellij.platform.dap.xdebugger.AbstractDapXValue
-import com.intellij.python.dap.xdebugger.PythonDapDebugProcess
+import com.intellij.platform.dap.xdebugger.DapXDebugProcess
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XNamedValue
@@ -15,6 +15,7 @@ import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.snapshot.VariableSnapshot
 import org.vidbg.enrich.ValueKind
 import org.vidbg.snapshot.Join
 import java.util.Collections
@@ -30,7 +31,12 @@ class PythonDapValueEnricher : ValueEnricher {
     /** Per frame — one pause's — where its roots live: its variables, globals and watches ask alike. */
     private val storages: MutableMap<XStackFrame, (String) -> Storage> = Collections.synchronizedMap(WeakHashMap())
 
-    override fun isApplicable(process: XDebugProcess): Boolean = process is PythonDapDebugProcess
+    /**
+     * A DAP debug process whose expressions are Python — PyCharm's own process class is the
+     * platform's internal business; the language its evaluator speaks tells it as well.
+     */
+    override fun isApplicable(process: XDebugProcess): Boolean =
+        process is DapXDebugProcess && process.editorsProvider.fileType.name == PYTHON
 
     override fun identityOf(value: XValue): ObjectIdentity? = null
 
@@ -43,7 +49,7 @@ class PythonDapValueEnricher : ValueEnricher {
     override fun globalDeclarationsOf(project: Project, frame: XStackFrame): List<GlobalDeclaration> =
         PythonSource.get()?.globalDeclarationsOf(project, frame) ?: emptyList()
 
-    override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
+    override fun locate(values: List<XValue>, shown: List<VariableSnapshot>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
         val storageOf = if (roots && frame != null) storages.getOrPut(frame) { rootStorage(frame) } else { _ -> Storage.LOCAL }
         fun result(identityAt: (Int) -> ObjectIdentity?) =
             onDone(List(values.size) { Located(identityAt(it), storage = storageOf((values[it] as? XNamedValue)?.name.orEmpty())) })
@@ -102,6 +108,9 @@ class PythonDapValueEnricher : ValueEnricher {
     private companion object {
         /** Values per evaluation: its answer is a string, which the adapter may cut past some length. */
         const val CHUNK = 32
+
+        /** The Python file type's name. */
+        const val PYTHON = "Python"
     }
 }
 

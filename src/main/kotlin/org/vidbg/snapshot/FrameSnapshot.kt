@@ -308,6 +308,13 @@ private const val PLACEHOLDER_WAIT_MS = 2000L
  * the real text later, with no "final" flag either way. So the placeholder is skipped and the
  * next report taken; a later one still overwrites it while other values are pending.
  */
+/**
+ * This value's text as the debugger renders it — a string's own characters, unquoted — for an
+ * adapter reading an evaluation's answer through public API alone. [onDone] once, on any thread.
+ */
+fun XValue.textOf(onDone: (String) -> Unit) =
+    resolveValues(listOf("" to this), enricher = null, scope = null, parent = null, roots = false, path = 0, frame = null) { onDone(it.single().snapshot.value) }
+
 private fun resolveValues(
     entries: List<Pair<String, XValue>>,
     enricher: ValueEnricher?,
@@ -335,7 +342,7 @@ private fun resolveValues(
         if (enricher == null) return@Join onDone(resolved.mapIndexed { i, it ->
             byPath(i, it.snapshot)?.let { identity -> Resolved(it.snapshot.copy(identity = identity), it.xValue) } ?: it
         })
-        enricher.locate(entries.map { it.second }, parent, roots, frame) { located ->
+        enricher.locate(entries.map { it.second }, resolved.map { it.snapshot }, parent, roots, frame) { located ->
             onDone(resolved.mapIndexed { i, it ->
                 val found = located[i]
                 val identity = found.identity ?: byPath(i, it.snapshot)

@@ -19,6 +19,7 @@ class ViDbgToolWindowFactory : ToolWindowFactory {
         state.openedObjects = panel::expandedObjects
         state.placedRoots = panel::placedRoots
         panel.bindCanvasChanges { state.canvasChanged() }
+        panel.bindWatches(state::addWatch, state::removeWatch)
         // Hidden tool window, other tab, collapsed stripe: nothing is read from the debugger then.
         panel.addHierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) state.setVisible(panel.isShowing)

@@ -21,9 +21,9 @@ class CanvasModel(val sections: List<CanvasSection>, val objects: List<CanvasObj
 /**
  * A run of a frame's roots read together, under [title] (the frame's own, Watches, Globals…).
  * [diffKey] identifies the scope across pauses (a scene's locals, a file's globals) so its roots get
- * change markers; null shows them without any.
+ * change markers; null shows them without any. [watches]: the watch expressions — removable from the pool.
  */
-internal class RootSection(val title: String, val roots: List<Resolved>, val diffKey: Any?)
+internal class RootSection(val title: String, val roots: List<Resolved>, val diffKey: Any?, val watches: Boolean = false)
 
 /** A root variable by its section (its index among the frame's sections) and name — the same one pause after pause. */
 data class RootKey(val section: Int, val name: String)
@@ -39,6 +39,8 @@ data class PoolEntry(
     val change: Change?,
     /** The card's corner, as on the canvas: where the value lives (native `&x`), else its object's id. */
     val address: String?,
+    /** A watch expression — removable from the pool. */
+    val watch: Boolean = false,
 )
 
 class CanvasSection(val title: String, val slots: List<CanvasSlot>)
@@ -199,7 +201,7 @@ internal fun SessionGraph.canvas(sections: List<RootSection>, pauseNo: Int, scen
             if (!onCanvas(sectionIndex, s.name)) {
                 // A C string's target is no object of its own: no id to show for it (see linked).
                 val address = s.address ?: s.identity?.label?.takeIf { s.kind != ValueKind.TEXT }
-                pool += PoolEntry(RootKey(sectionIndex, s.name), section.title, s.type, s.value, s.kind, s.storage, diff?.changeAt(index), address)
+                pool += PoolEntry(RootKey(sectionIndex, s.name), section.title, s.type, s.value, s.kind, s.storage, diff?.changeAt(index), address, section.watches)
                 return@forEachIndexed
             }
             val card = cardIndex++

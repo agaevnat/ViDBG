@@ -22,6 +22,7 @@ import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.snapshot.VariableSnapshot
 import org.vidbg.enrich.ValueKind
 import org.vidbg.snapshot.Join
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -68,7 +69,7 @@ class DotNetValueEnricher : ValueEnricher {
      * Rider runs it even in the implicit evaluations a plugin's are (method calls it doesn't).
      * One evaluation per watch: one failing mustn't fail the others.
      */
-    override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
+    override fun locate(values: List<XValue>, shown: List<VariableSnapshot>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
         val members = if (!roots || frame?.evaluator == null) emptyList() else values.indices.mapNotNull { i ->
             val value = values[i]
             if (value !is IDotNetValue || value is DotNetNamedValue) return@mapNotNull null

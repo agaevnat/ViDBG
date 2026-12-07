@@ -11,7 +11,7 @@ pointing at them.</p>
 <ul>
   <li>Changes since the last step are marked; globals and statics are tinted.</li>
   <li>Threads and frames to pick from; deadlocks are flagged.</li>
-  <li>Watches show up as cards too.</li>
+  <li>Watch expressions, typed in above the pool, are cards too.</li>
   <li>Search for any card or field by name (regex).</li>
   <li>Only what's on the canvas is read past its own value: big programs stay fast.</li>
 </ul>

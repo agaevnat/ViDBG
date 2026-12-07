@@ -1,6 +1,6 @@
 package org.vidbg
 
-import com.intellij.openapi.Disposable
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
@@ -9,9 +9,9 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.ThreadingAssertions
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugSession
+import com.intellij.xdebugger.XDebuggerUtil
 import com.intellij.xdebugger.XExpression
-import com.intellij.xdebugger.impl.XDebugSessionImpl
-import com.intellij.xdebugger.impl.XDebuggerWatchesManagerImpl
+import com.intellij.xdebugger.evaluation.EvaluationMode
 import com.intellij.xdebugger.frame.XStackFrame
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
@@ -35,7 +35,6 @@ import org.vidbg.snapshot.pathOf
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import javax.swing.Timer
 
 /**
  * Every field here is touched on the EDT only. Debugger callbacks arrive on arbitrary threads,
@@ -49,7 +48,7 @@ import javax.swing.Timer
  * any frame down its call stack picked after that.
  */
 @Service(Service.Level.PROJECT)
-class ViDbgState(private val project: Project) : Disposable {
+class ViDbgState(private val project: Project) {
     // Panels attach after data may have already arrived (tool window opened late) — every
     // callback set here is replayed immediately with whatever's cached.
     var onScenesChanged: ((scenes: List<Scene>, selected: Int, frame: Int) -> Unit)? = null
@@ -105,13 +104,27 @@ class ViDbgState(private val project: Project) : Disposable {
      */
     private var scanTail: CompletableFuture<Unit> = CompletableFuture.completedFuture(Unit)
 
-    /** The watch expressions the shown frame was read with — what [pollWatches] compares against. */
+    /** The watch expressions the shown frame was read with — what [refreshWatches] compares against. */
     private var watched: List<String> = emptyList()
 
-    /** Ticks only while the panel shows: nobody looking, nothing to keep up to date. */
-    private val watchPoll = Timer(WATCH_POLL_MS) { pollWatches() }
+    /** The project's watch expressions, as added in the pool, in order. */
+    fun watches(): List<String> = PropertiesComponent.getInstance(project).getList(WATCHES_KEY).orEmpty()
 
-    override fun dispose() = watchPoll.stop()
+    /** A watch added: remembered for the project, and evaluated in the shown frame right away. */
+    fun addWatch(expression: String) = runOnEdt {
+        val watches = watches()
+        if (expression in watches) return@runOnEdt
+        PropertiesComponent.getInstance(project).setList(WATCHES_KEY, watches + expression)
+        refreshWatches()
+    }
+
+    /** A watch removed: forgotten, and gone from the shown frame. */
+    fun removeWatch(expression: String) = runOnEdt {
+        val watches = watches()
+        if (expression !in watches) return@runOnEdt
+        PropertiesComponent.getInstance(project).setList(WATCHES_KEY, watches - expression)
+        refreshWatches()
+    }
 
     fun onPaused(session: XDebugSession, process: XDebugProcess, enricher: ValueEnricher?, caches: SessionCaches) = runOnEdt {
         generation++
@@ -151,7 +164,6 @@ class ViDbgState(private val project: Project) : Disposable {
 
     fun setVisible(visible: Boolean) = runOnEdt {
         this.visible = visible
-        if (visible) watchPoll.start() else watchPoll.stop()
         if (!visible) return@runOnEdt
         if (pending != null) {
             readPending()
@@ -270,7 +282,7 @@ class ViDbgState(private val project: Project) : Disposable {
         // Counted from the stack's bottom: the same call stays at it while calls come and go above.
         val fromBottom = (scenes.getOrNull(ref.scene)?.frames?.size ?: 0) - ref.depth
         val path = pathOf(thread, fromBottom, frame.key)
-        val watches = watchesOf(source.session)
+        val watches = watchExpressions()
         watched = watches.map { it.expression }
 
         val join = Join<List<Resolved>>(3) { (frameChildren, watchValues, globals) ->
@@ -284,7 +296,11 @@ class ViDbgState(private val project: Project) : Disposable {
                 // Not diffed: which expressions the platform shows changes with every line.
                 RootSection("On this line", lineValues.map { Resolved(it.snapshot.copy(scope = "On this line"), it.xValue) }, diffKey = null),
             )
-            runOnEdt { scan(request, pause, ref, FrameRoots(sections, frame, path), source) }
+            runOnEdt {
+                scan(request, pause, ref, FrameRoots(sections, frame, path), source)
+                // A watch added or removed while the frame was being read: evaluated now.
+                if (watches() != watched) refreshWatches()
+            }
         }
         frame.frame.collectVariables(enricher, roots = true, path = path) { join.put(0, it) }
         frame.frame.collectWatches(watches, enricher, path) { join.put(1, it) }
@@ -304,32 +320,32 @@ class ViDbgState(private val project: Project) : Disposable {
             val global = globalByName[s.name]?.takeIf { s.storage == Storage.LOCAL && s.name !in localNames }
             if (global == null) watch else Resolved(s.copy(storage = global.snapshot.storage), watch.xValue)
         }
-        return RootSection("Watches", tinted, frame.key?.let(::WatchesScope))
+        return RootSection("Watches", tinted, frame.key?.let(::WatchesScope), watches = true)
     }
 
     /**
-     * The IDE's watches of the session's run configuration — the same list its Watches view shows
-     * and edits — less the ones paused there. Internal platform API: if it changes, no watches.
+     * The project's watches as expressions for the frame's own evaluator — in its language, as the
+     * IDE's Evaluate dialog would take them. ViDBG keeps its own list: the platform's Watches view
+     * has no public API to read.
      */
-    private fun watchesOf(session: XDebugSession): List<XExpression> = runCatching {
-        val configuration = (session as? XDebugSessionImpl)?.sessionData?.configurationName ?: return emptyList()
-        XDebuggerWatchesManagerImpl.getInstance(project).getWatchEntries(configuration).filterNot { it.isPaused }.map { it.expression }
-    }.getOrDefault(emptyList())
+    private fun watchExpressions(): List<XExpression> {
+        val util = XDebuggerUtil.getInstance()
+        return watches().map { util.createExpression(it, null, null, EvaluationMode.EXPRESSION) }
+    }
 
     /**
-     * The platform tells no one when a watch is added or removed, so while a pause is shown, the
-     * list is compared with the one read — a map lookup and a few strings a second. Changed, only
-     * the shown frame's watches are evaluated again and its graph rescanned, reading nothing it
-     * read already; any other frame's view of this pause is dropped, to be read afresh when shown.
+     * The watch list changed: only the shown frame's watches are evaluated again and its graph
+     * rescanned, reading nothing it read already; any other frame's view of this pause is dropped,
+     * to be read afresh when shown.
      */
-    private fun pollWatches() {
+    private fun refreshWatches() {
         val source = source ?: return
         if (pending != null) return
-        val watches = watchesOf(source.session)
+        val watches = watchExpressions()
         val expressions = watches.map { it.expression }
         if (expressions == watched) return
         val ref = FrameRef(selected, selectedFrame)
-        // Still being read (with the old list): the next tick finds the change again.
+        // Still being read (with the old list): its reading ends by comparing again.
         val roots = pause.roots[ref] ?: return
         watched = expressions
         for (cache in listOf(pause.canvas, pause.roots)) cache.keys.removeIf { it != ref }
@@ -340,7 +356,7 @@ class ViDbgState(private val project: Project) : Disposable {
                 if (pause !== this.pause || request != latestRequest) return@runOnEdt
                 val locals = roots.sections.first().roots
                 val globals = roots.sections.firstOrNull { it.title == "Globals" }?.roots.orEmpty()
-                val sections = roots.sections.map { if (it.title == "Watches") watchesSection(values, roots.frame, locals, globals) else it }
+                val sections = roots.sections.map { if (it.watches) watchesSection(values, roots.frame, locals, globals) else it }
                 scan(request, pause, ref, FrameRoots(sections, roots.frame, roots.path), source)
             }
         }
@@ -419,7 +435,9 @@ class ViDbgState(private val project: Project) : Disposable {
 }
 
 private const val SCAN_TIMEOUT_SECONDS = 10L
-private const val WATCH_POLL_MS = 1000
+
+/** Where the project keeps its watch expressions. */
+private const val WATCHES_KEY = "org.vidbg.watches"
 
 /** Where a pause came from — enough to read it later, while it lasts. */
 private class PauseSource(

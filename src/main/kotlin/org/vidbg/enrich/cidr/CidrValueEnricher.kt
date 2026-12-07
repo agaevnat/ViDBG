@@ -15,6 +15,7 @@ import org.vidbg.enrich.Located
 import org.vidbg.enrich.ObjectIdentity
 import org.vidbg.enrich.Storage
 import org.vidbg.enrich.ValueEnricher
+import org.vidbg.snapshot.VariableSnapshot
 import org.vidbg.enrich.ValueKind
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -60,7 +61,7 @@ class CidrValueEnricher : ValueEnricher {
      * identified by where the debugger says it lives (LLDB does), else gets [syntheticIdentity]. A
      * pointer among them still points for free.
      */
-    override fun locate(values: List<XValue>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
+    override fun locate(values: List<XValue>, shown: List<VariableSnapshot>, parent: XValue?, roots: Boolean, frame: XStackFrame?, onDone: (List<Located>) -> Unit) {
         val madeUp = (parent as? CidrPhysicalValue)?.let { it.getUserData(MADE_UP) == true || it.preparedData()?.isSynthetic == true } == true
         val identities = arrayOfNulls<ObjectIdentity>(values.size)
         val addresses = arrayOfNulls<Long>(values.size)

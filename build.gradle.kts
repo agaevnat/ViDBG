@@ -111,7 +111,7 @@ intellijPlatform {
     pluginVerification {
         failureLevel = listOf(VerifyPluginTask.FailureLevel.COMPATIBILITY_PROBLEMS, VerifyPluginTask.FailureLevel.INVALID_PLUGIN)
         ides {
-            for (path in listOf(clionPath, golandPath, phpstormPath, pycharmPath, riderPath, rubyminePath, webstormPath, "D:/JetBrains/RustRover")) {
+            for (path in listOf("D:/JetBrains/IntelliJ IDEA", clionPath, golandPath, phpstormPath, pycharmPath, riderPath, rubyminePath, webstormPath, "D:/JetBrains/RustRover")) {
                 local(file(path))
             }
         }
